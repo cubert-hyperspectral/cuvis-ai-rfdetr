@@ -705,7 +705,7 @@ wheels = [
 
 [[package]]
 name = "cuvis-ai-rfdetr"
-version = "0.5.2"
+version = "0.6.0"
 source = { editable = "." }
 dependencies = [
     { name = "cuvis-ai-core" },
