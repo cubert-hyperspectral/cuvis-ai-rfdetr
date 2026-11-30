@@ -242,9 +242,13 @@ contribute learning-rate groups and EMA itself; it then goes away.
 
 The node's own epoch-end EMA update is deferred to the next epoch's first
 forward (the live weights do not change in between); the run's last epoch has
-no next epoch, so without help that final update never happens. Add
-`cuvis_ai_rfdetr.training.EmaFinalEpochFlush()` to the trainrun's callbacks to
-apply it directly instead, matching RF-DETR's own trainer exactly.
+no next epoch, so without help that final update never happens. When you build
+the trainer in Python, pass `cuvis_ai_rfdetr.training.EmaFinalEpochFlush()` in
+its callbacks to apply it at the real epoch boundary, as RF-DETR's own trainer
+does. A trainrun YAML cannot add callbacks of its own (its `callbacks:` block
+takes checkpoint, early stopping and learning-rate monitor settings only), so a
+run from `restore-trainrun` or CuvisNEXT still ends one averaging step short
+until cuvis-ai-core takes the weight average from the training config.
 
 The same options in a training graph (segmentation medium, two classes):
 
