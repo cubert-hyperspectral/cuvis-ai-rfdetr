@@ -29,7 +29,7 @@ from cuvis_ai_core.training import GradientTrainer
 from cuvis_ai_schemas.enums import ExecutionStage
 from cuvis_ai_schemas.execution import Context
 
-__all__ = ["EmaCallback", "MapEvalCallback", "RFDETRGradientTrainer"]
+__all__ = ["EmaCallback", "EmaFinalEpochFlush", "MapEvalCallback", "RFDETRGradientTrainer"]
 # (MapEvalCallback is defined after EmaCallback, which it discovers among the
 # trainer callbacks to evaluate the EMA weight stream.)
 
@@ -132,7 +132,10 @@ class EmaCallback(pl.Callback):
         (``tau=0`` means a constant ``decay``). Defaults match RF-DETR's trainer
         defaults for fine-tuning (decay ``0.993``, tau ``100``).
     update_interval : int
-        Update the average every N optimizer batches (native ``ema_update_interval``).
+        Update the average every N optimizer steps (native ``ema_update_interval``).
+        As in RF-DETR's trainer the average moves once per optimizer step (a batch
+        that only accumulates gradients leaves the weights unchanged) and once more
+        at the end of every training epoch.
     save_path : str or None
         When set, the EMA weights are written there at ``fit`` end (same payload
         as :meth:`save`).
@@ -167,6 +170,7 @@ class EmaCallback(pl.Callback):
         self.ema = None  # EMA instance, built on fit start
         self._node = None
         self._batches_seen = 0
+        self._last_step = 0  # trainer.global_step at the last per-step update
         self._pending_state: dict[str, Any] | None = None  # restored ckpt state
 
     # ------------------------------------------------------------- resolution
@@ -201,12 +205,21 @@ class EmaCallback(pl.Callback):
                 ) from exc
 
         self._node = self._resolve_node(pl_module)
+        if getattr(self._node, "ema_decay", None) is not None:
+            raise ValueError(
+                f"EmaCallback: node {self.node_name!r} already has its own ema_decay set. "
+                "Use either the node's ema_decay (with rfdetr_adamw) or EmaCallback, not both."
+            )
         self.ema = ema_cls(self._node.model, decay=self.decay, tau=self.tau)
         if self._pending_state is not None:  # resume: restore averaged weights
             self.ema.module.load_state_dict(self._pending_state["ema_state"])
             self.ema.updates = int(self._pending_state["updates"])
             self._batches_seen = int(self._pending_state["batches_seen"])
+            self._last_step = int(self._pending_state.get("last_step", 0))
             self._pending_state = None
+        else:  # a plain (non-resuming) fit: start this run's own step count fresh
+            self._batches_seen = 0
+            self._last_step = 0
 
     def on_train_batch_end(
         self,
@@ -217,7 +230,21 @@ class EmaCallback(pl.Callback):
         batch_idx: int,
     ) -> None:
         self._batches_seen += 1
-        if self._batches_seen % self.update_interval == 0:
+        step = getattr(trainer, "global_step", None)
+        if step is None:  # no optimizer-step counter (bare test doubles): count batches
+            if self._batches_seen % self.update_interval == 0:
+                self.ema.update(self._node.model)
+            return
+        # RF-DETR's EMA callback: update only after an optimizer step happened.
+        if int(step) <= self._last_step:
+            return
+        self._last_step = int(step)
+        if self._last_step % self.update_interval == 0:
+            self.ema.update(self._node.model)
+
+    def on_train_epoch_end(self, trainer: pl.Trainer, pl_module: pl.LightningModule) -> None:
+        # RF-DETR averages once more at the end of every training epoch.
+        if self.ema is not None and getattr(trainer, "global_step", None) is not None:
             self.ema.update(self._node.model)
 
     def on_fit_end(self, trainer: pl.Trainer, pl_module: pl.LightningModule) -> None:
@@ -239,6 +266,7 @@ class EmaCallback(pl.Callback):
             "ema_state": self.ema.module.state_dict(),
             "updates": int(self.ema.updates),
             "batches_seen": int(self._batches_seen),
+            "last_step": int(self._last_step),
         }
 
     def load_state_dict(self, state_dict: dict[str, Any]) -> None:
@@ -256,6 +284,32 @@ class EmaCallback(pl.Callback):
         out = Path(path)
         out.parent.mkdir(parents=True, exist_ok=True)
         torch.save(payload, out)
+
+
+class EmaFinalEpochFlush(pl.Callback):
+    """Applies the node-native EMA's own last epoch-end update directly.
+
+    ``RFDETRTrainable._epoch_end_ema_update`` defers RF-DETR's epoch-end averaging
+    step to the *next* epoch's first forward call, since the live weights do not
+    change in between. The run's own last epoch has no next epoch, so that final
+    update would otherwise never happen, leaving the saved EMA one averaging step
+    short of RF-DETR's own trainer. Add this callback (alongside ``rfdetr_adamw``
+    and a node's ``ema_decay``) to flush it directly at the real epoch boundary.
+
+    Finds every tracked node with ``ema_model`` set; nodes without EMA are skipped.
+    """
+
+    def on_train_epoch_end(self, trainer: pl.Trainer, pl_module: pl.LightningModule) -> None:
+        max_epochs = getattr(trainer, "max_epochs", None)
+        current_epoch = getattr(trainer, "current_epoch", None)
+        if max_epochs is None or current_epoch is None or current_epoch + 1 < max_epochs:
+            return  # not the run's last epoch: the deferred update still has a next one
+        pipeline = getattr(pl_module, "pipeline", None)
+        if pipeline is None:
+            return
+        for node in pipeline.nodes:
+            if getattr(node, "ema_model", None) is not None:
+                node.update_ema()
 
 
 def _cxcywh_norm_to_xyxy_abs(boxes: torch.Tensor, size: int) -> torch.Tensor:

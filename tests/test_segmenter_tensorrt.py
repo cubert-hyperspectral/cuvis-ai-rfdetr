@@ -237,7 +237,7 @@ def _patch_engine_lookup(monkeypatch, engine_cls=_LoadedEngine):
     monkeypatch.setattr(
         trt_engine,
         "engine_file_name",
-        lambda precision, res, device=None: f"{precision}_r{res}.engine",
+        lambda precision, res, device=None, stream=None: f"{precision}_r{res}.engine",
     )
     monkeypatch.setattr(trt_engine, "TensorRTEngine", engine_cls)
 
