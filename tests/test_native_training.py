@@ -202,7 +202,8 @@ def test_ema_update_first_call_copies_and_constant_decay() -> None:
 
 # ----------------------------------------------------------------- rfdetr_adamw
 class _FakeTrainable:
-    def __init__(self, ema: bool = True) -> None:
+    def __init__(self, ema: bool = True, name: str = "RFDETR") -> None:
+        self.name = name
         self.model = torch.nn.Linear(4, 2)
         self.ema_model = torch.nn.Linear(4, 2) if ema else None
         self.ema_updates = 0
@@ -244,6 +245,26 @@ def test_rfdetr_adamw_ignores_nodes_it_does_not_train() -> None:
     other.grad = torch.ones_like(other)
     optimizer.step()
     assert node.ema_updates == 0
+
+
+def test_rfdetr_adamw_group_order_does_not_depend_on_weak_set_iteration(monkeypatch) -> None:
+    """Group order must come from the nodes' own names, not weak-set iteration order."""
+    node_a = _FakeTrainable(ema=False, name="Alpha")
+    node_a.model = torch.nn.Linear(4, 1)  # a distinct shape per node, to tell groups apart
+    node_b = _FakeTrainable(ema=False, name="Beta")
+    node_b.model = torch.nn.Linear(4, 3)
+    params = [*node_a.model.parameters(), *node_b.model.parameters()]
+    optim.track_trainable(node_a)
+    optim.track_trainable(node_b)
+
+    # Simulate a WeakSet whose iteration happens to come out Beta-then-Alpha, the
+    # same way a process restart with a different hash/memory layout would, without
+    # relying on the set's own (effectively unpredictable) current iteration order.
+    monkeypatch.setattr(optim, "_LIVE_TRAINABLES", [node_b, node_a])
+    groups = optim.RFDETRAdamW(list(params), lr=1e-4).param_groups
+    weight_group_order = [g["params"][0].shape for g in groups if g["params"][0].dim() == 2]
+
+    assert weight_group_order == [torch.Size([1, 4]), torch.Size([3, 4])]  # Alpha before Beta
 
 
 def test_rfdetr_adamw_is_registered_in_core() -> None:

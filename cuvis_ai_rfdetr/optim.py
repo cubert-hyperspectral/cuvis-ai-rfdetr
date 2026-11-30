@@ -60,7 +60,14 @@ class RFDETRAdamW(torch.optim.AdamW):
         groups: list[dict[str, Any]] = []
         claimed: set[int] = set()
         ema_nodes: list[weakref.ref] = []
-        for node in list(_LIVE_TRAINABLES):
+        # WeakSet iteration order is not stable across processes (it follows each
+        # object's hash/memory layout); order by the node's own name instead, so a
+        # saved optimizer's parameter groups line up the same way on reload, with
+        # first-seen position as the tie break for same-named nodes.
+        ordered_nodes = sorted(
+            enumerate(_LIVE_TRAINABLES), key=lambda pair: (getattr(pair[1], "name", ""), pair[0])
+        )
+        for _, node in ordered_nodes:
             node_params = [p for p in node.model.parameters() if p.requires_grad]
             if not node_params or any(id(p) not in offered for p in node_params):
                 continue  # this node's weights are not being trained by this optimizer
