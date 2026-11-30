@@ -161,6 +161,11 @@ class RFDETRMapMetric(Node):
 
     Configure ``variant`` / ``segmentation`` / ``resolution`` / ``class_names`` like the
     training node. Category METRIC, runs at val and test only.
+
+    Single-process validation: the underlying ``MeanAveragePrecision`` is built with
+    ``sync_on_compute=False`` and there is no cross-rank merge of detection state, so
+    under multi-GPU (DDP) training each rank computes and reports its own shard's mAP
+    rather than one pooled value.
     """
 
     _category = NodeCategory.METRIC
