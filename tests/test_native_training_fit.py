@@ -131,6 +131,18 @@ def test_native_recipe_fit_save_and_pipeline_load(tmp_path) -> None:
         float(logged["MapMetric/segm_mAP_50_95"]), float(logged["MapMetric/ema_segm_mAP_50_95"])
     )
 
+    # The checkpoint callback may have selected an earlier epoch than the one left in
+    # memory; the saved pipeline (and what RFDETRSegmenter reloads) must match that
+    # selected checkpoint, not whatever happens to be the in-memory state right now.
+    best_ckpt_path = trainer.trainer.checkpoint_callback.best_model_path
+    assert best_ckpt_path
+    node_index = list(pipeline.torch_layers).index(trainable)
+    ckpt_state = torch.load(best_ckpt_path, map_location="cpu", weights_only=False)["state_dict"]
+    prefix = f"pipeline_modules.{node_index}."
+    best_node_state = {
+        k[len(prefix) :]: v for k, v in ckpt_state.items() if k.startswith(prefix)
+    }
+
     pipeline.save_to_file(str(tmp_path / "run.yaml"))
     segmenter = RFDETRSegmenter(
         checkpoint_path=str(tmp_path / "run.pt"),
@@ -139,8 +151,14 @@ def test_native_recipe_fit_save_and_pipeline_load(tmp_path) -> None:
         threshold=0.02,
     )
     model = segmenter._ensure_model()
-    expected = trainable.ema_model if segmenter.loaded_stream == "ema" else trainable.model
+    stream_prefix = "ema_model." if segmenter.loaded_stream == "ema" else "model."
+    expected = {
+        k[len(stream_prefix) :]: v
+        for k, v in best_node_state.items()
+        if k.startswith(stream_prefix)
+    }
+    assert expected  # the selected stream's weights exist in the selected checkpoint
     loaded = model.model.model.state_dict()
-    assert all(torch.equal(loaded[k].cpu(), v.cpu()) for k, v in expected.state_dict().items())
+    assert all(torch.equal(loaded[k].cpu(), v.cpu()) for k, v in expected.items())
     out = segmenter.forward(rgb_image=_sample(987, 405, 100)[0].unsqueeze(0))
     assert out["scores"].shape == (1, 987, 405, 1)
