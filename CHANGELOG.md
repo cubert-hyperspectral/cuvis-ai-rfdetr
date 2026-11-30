@@ -28,6 +28,16 @@
     `functional.tile_rows`; `targets_from_mask(single_label=...)`.
   - `augment` extra (`rfdetr[augment]`) for the `"rfdetr_1_8"` augmentation.
 
+### Removed
+- Removed `ScoreFusion`, `ScoreIntersection` and `FixedPCAProjection`, which are cuvis-ai built-ins
+  since cuvis-ai 0.19.1: `cuvis_ai.node.fusion.ScoreMapFusion` fuses any number of maps
+  (`ScoreIntersection` is its `min` mode) and `cuvis_ai.node.dimensionality_reduction.FixedPCAProjection`
+  loads the frozen projection. The built-in replacements need cuvis-ai 0.19.1 or later; the
+  automatic migration needs cuvis-ai 0.21.0 or later. cuvis-ai's `migrate-plugin-nodes` rewrites a
+  pipeline and its `.pt` (`min`, `max` and `mean` bit for bit) but refuses `gmean` (the old
+  `ScoreFusion` default) and `wmean`, which need a manual rewrite to `ScoreMapFusion`; a pipeline
+  that still names the old classes needs a 0.5.x release. There was no deprecation release.
+
 ### Fixed
 - `EmaCallback` updates the average once per optimizer step (and once per epoch end), as RF-DETR's
   trainer does. Before it updated after every batch, so with gradient accumulation the average moved

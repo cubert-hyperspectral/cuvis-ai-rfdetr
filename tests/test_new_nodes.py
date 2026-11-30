@@ -229,9 +229,6 @@ def test_manifest_lists_all_nodes() -> None:
         "RFDETRMapMetric",
         "PercentileComposite",
         "ScalarMinMaxBandSlice",
-        "ScoreIntersection",
-        "ScoreFusion",
-        "FixedPCAProjection",
         "CarlSegmenter",
         "SamShellGate",
     }
