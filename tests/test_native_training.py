@@ -380,7 +380,9 @@ def test_metric_detection_uses_bbox_keys_and_hides_segm_names() -> None:
 
 
 # ----------------------------------------------------------------- pipeline loader
-def _write_run(tmp_path, stream_choice: int | None = 1, segmentation: bool = True):
+def _write_run(
+    tmp_path, stream_choice: int | None = 1, segmentation: bool = True, class_names=("fo-background", "fo")
+):
     live, ema = torch.nn.Linear(3, 2), torch.nn.Linear(3, 2)
     config = {
         "nodes": [
@@ -392,7 +394,7 @@ def _write_run(tmp_path, stream_choice: int | None = 1, segmentation: bool = Tru
                     "segmentation": segmentation,
                     "resolution": 624,
                     "num_channels": 3,
-                    "class_names": ["fo-background", "fo"],
+                    "class_names": list(class_names) if class_names is not None else None,
                 },
             }
         ]
@@ -468,6 +470,30 @@ def test_pipeline_loader_errors(tmp_path) -> None:
         _segmenter(tmp_path, checkpoint_node="Other")._build_from_pipeline(fake, "RFDETRSegMedium")
     with pytest.raises(ValueError, match="variant"):
         _segmenter(tmp_path, variant="large")._build_from_pipeline(fake, "RFDETRSegLarge")
+
+
+def test_pipeline_loader_resolves_class_count_without_class_names(tmp_path) -> None:
+    """checkpoint_loader='pipeline' with class_names unset still sizes the real head."""
+    live = torch.nn.Linear(3, 2)
+    live.class_embed = torch.nn.Linear(3, 6)  # 5 classes + background, not the 90-class default
+    _write_run(tmp_path, stream_choice=0, class_names=None)
+    payload = torch.load(tmp_path / "run.pt", weights_only=False)
+    payload["state_dict"]["RFDETR"] = {f"model.{k}": v for k, v in live.state_dict().items()}
+    torch.save(payload, tmp_path / "run.pt")
+
+    class _ClassHeadWrapper:
+        created: list = []
+
+        def __init__(self, **kwargs) -> None:
+            _ClassHeadWrapper.created.append(kwargs)
+            num_classes = kwargs.get("num_classes", 90)
+            inner = torch.nn.Linear(3, 2)
+            inner.class_embed = torch.nn.Linear(3, num_classes + 1)
+            self.model = SimpleNamespace(model=inner)
+
+    seg = _segmenter(tmp_path)
+    seg._build_from_pipeline(SimpleNamespace(RFDETRSegMedium=_ClassHeadWrapper), "RFDETRSegMedium")
+    assert _ClassHeadWrapper.created[0]["num_classes"] == 5
 
 
 # ----------------------------------------------------------------- EMA callback timing

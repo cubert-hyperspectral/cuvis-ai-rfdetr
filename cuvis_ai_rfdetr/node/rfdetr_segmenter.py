@@ -640,6 +640,13 @@ class RFDETRSegmenter(Node):
         class_names = hparams.get("class_names")
         if class_names:
             model_kwargs["num_classes"] = len(class_names)
+        else:
+            head_weight = weights.get("class_embed.weight")
+            if head_weight is not None:
+                # The head's output rows are num_classes + 1 (the background class);
+                # class_names was never set at training time, so this is the only
+                # record of how many classes the saved head was actually trained for.
+                model_kwargs["num_classes"] = int(head_weight.shape[0]) - 1
         model = getattr(rfdetr, class_name)(**model_kwargs)
         model.model.model.load_state_dict(weights, strict=True)
         self.loaded_stream = stream
