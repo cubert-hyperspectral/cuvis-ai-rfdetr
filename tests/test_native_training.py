@@ -587,6 +587,27 @@ def test_ema_callback_updates_on_a_second_fit_call() -> None:
     assert cb.ema.updates == 1  # the second run's own step 1 must also update
 
 
+def test_ema_callback_rejects_a_node_with_its_own_ema() -> None:
+    """EmaCallback must not silently double up with the node's own ema_decay."""
+    from cuvis_ai_rfdetr.training import EmaCallback
+
+    class _Counting:
+        def __init__(self, model, decay=0.9, tau=0.0) -> None:
+            self.module = model
+            self.updates = 0
+
+        def update(self, model) -> None:
+            self.updates += 1
+
+    node = SimpleNamespace(name="RFDETR", model=torch.nn.Linear(2, 2), ema_decay=0.993)
+    pl_module = SimpleNamespace(pipeline=SimpleNamespace(nodes=[node]))
+    trainer = SimpleNamespace(global_step=0)
+    cb = EmaCallback(ema_cls=_Counting)
+
+    with pytest.raises(ValueError, match="ema_decay"):
+        cb.on_fit_start(trainer, pl_module)
+
+
 def test_map_metric_runs_at_val_and_test_only() -> None:
     from cuvis_ai_schemas.enums import ExecutionStage
 

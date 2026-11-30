@@ -205,6 +205,11 @@ class EmaCallback(pl.Callback):
                 ) from exc
 
         self._node = self._resolve_node(pl_module)
+        if getattr(self._node, "ema_decay", None) is not None:
+            raise ValueError(
+                f"EmaCallback: node {self.node_name!r} already has its own ema_decay set. "
+                "Use either the node's ema_decay (with rfdetr_adamw) or EmaCallback, not both."
+            )
         self.ema = ema_cls(self._node.model, decay=self.decay, tau=self.tau)
         if self._pending_state is not None:  # resume: restore averaged weights
             self.ema.module.load_state_dict(self._pending_state["ema_state"])
