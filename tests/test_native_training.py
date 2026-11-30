@@ -533,6 +533,39 @@ def test_ema_callback_updates_once_per_optimizer_step_and_at_epoch_end() -> None
     assert cb.ema.updates == 3  # plus RF-DETR's epoch-end update
 
 
+def test_ema_callback_updates_on_a_second_fit_call() -> None:
+    """A second plain fit() on the same callback instance must keep updating."""
+    from cuvis_ai_rfdetr.training import EmaCallback
+
+    class _Counting:
+        def __init__(self, model, decay=0.9, tau=0.0) -> None:
+            self.module = model
+            self.updates = 0
+
+        def update(self, model) -> None:
+            self.updates += 1
+
+    node = SimpleNamespace(name="RFDETR", model=torch.nn.Linear(2, 2))
+    pl_module = SimpleNamespace(pipeline=SimpleNamespace(nodes=[node]))
+    trainer = SimpleNamespace(global_step=0)
+    cb = EmaCallback(ema_cls=_Counting)
+
+    cb.on_fit_start(trainer, pl_module)
+    for step in (0, 1, 2):
+        trainer.global_step = step
+        cb.on_train_batch_end(trainer, pl_module, None, None, 0)
+    assert cb.ema.updates == 2  # step 0 never updates (step <= initial _last_step 0); 1, 2 do
+
+    # a second, independent fit() call on the same callback instance, no checkpoint
+    # resume: a fresh trainer's global_step starts over at 0.
+    trainer2 = SimpleNamespace(global_step=0)
+    cb.on_fit_start(trainer2, pl_module)  # rebuilds self.ema (a fresh _Counting, updates=0)
+    for step in (0, 1):
+        trainer2.global_step = step
+        cb.on_train_batch_end(trainer2, pl_module, None, None, 0)
+    assert cb.ema.updates == 1  # the second run's own step 1 must also update
+
+
 def test_map_metric_runs_at_val_and_test_only() -> None:
     from cuvis_ai_schemas.enums import ExecutionStage
 

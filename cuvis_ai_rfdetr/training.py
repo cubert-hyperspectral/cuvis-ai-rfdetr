@@ -212,6 +212,9 @@ class EmaCallback(pl.Callback):
             self._batches_seen = int(self._pending_state["batches_seen"])
             self._last_step = int(self._pending_state.get("last_step", 0))
             self._pending_state = None
+        else:  # a plain (non-resuming) fit: start this run's own step count fresh
+            self._batches_seen = 0
+            self._last_step = 0
 
     def on_train_batch_end(
         self,
