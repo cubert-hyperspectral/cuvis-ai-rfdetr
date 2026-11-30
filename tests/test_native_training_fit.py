@@ -139,9 +139,7 @@ def test_native_recipe_fit_save_and_pipeline_load(tmp_path) -> None:
     node_index = list(pipeline.torch_layers).index(trainable)
     ckpt_state = torch.load(best_ckpt_path, map_location="cpu", weights_only=False)["state_dict"]
     prefix = f"pipeline_modules.{node_index}."
-    best_node_state = {
-        k[len(prefix) :]: v for k, v in ckpt_state.items() if k.startswith(prefix)
-    }
+    best_node_state = {k[len(prefix) :]: v for k, v in ckpt_state.items() if k.startswith(prefix)}
 
     pipeline.save_to_file(str(tmp_path / "run.yaml"))
     segmenter = RFDETRSegmenter(

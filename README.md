@@ -240,6 +240,12 @@ RF-DETR's trainer does. All are off by default.
 training node's module is imported. It is a bridge until core lets a node
 contribute learning-rate groups and EMA itself; it then goes away.
 
+The node's own epoch-end EMA update is deferred to the next epoch's first
+forward (the live weights do not change in between); the run's last epoch has
+no next epoch, so without help that final update never happens. Add
+`cuvis_ai_rfdetr.training.EmaFinalEpochFlush()` to the trainrun's callbacks to
+apply it directly instead, matching RF-DETR's own trainer exactly.
+
 The same options in a training graph (segmentation medium, two classes):
 
 ```yaml

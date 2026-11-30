@@ -402,7 +402,10 @@ def test_metric_detection_uses_bbox_keys_and_hides_segm_names() -> None:
 
 # ----------------------------------------------------------------- pipeline loader
 def _write_run(
-    tmp_path, stream_choice: int | None = 1, segmentation: bool = True, class_names=("fo-background", "fo")
+    tmp_path,
+    stream_choice: int | None = 1,
+    segmentation: bool = True,
+    class_names=("fo-background", "fo"),
 ):
     live, ema = torch.nn.Linear(3, 2), torch.nn.Linear(3, 2)
     config = {
@@ -606,6 +609,44 @@ def test_ema_callback_rejects_a_node_with_its_own_ema() -> None:
 
     with pytest.raises(ValueError, match="ema_decay"):
         cb.on_fit_start(trainer, pl_module)
+
+
+def test_ema_final_epoch_flush_applies_the_last_epoch_end_update() -> None:
+    """The node's own epoch-end EMA update is deferred to a next epoch that never
+    comes on the last epoch of a run; EmaFinalEpochFlush applies it directly instead."""
+    from cuvis_ai_rfdetr.training import EmaFinalEpochFlush
+
+    class _Node:
+        def __init__(self) -> None:
+            self.name = "RFDETR"
+            self.ema_model = object()  # EMA enabled
+            self._ema_count = torch.zeros((), dtype=torch.long)
+            self._ema_epoch = torch.full((), -1, dtype=torch.long)
+            self.epoch_end_calls = 0
+
+        def _epoch_end_ema_update(self, context) -> None:
+            # the real method: an epoch-end update only fires for a *later* epoch's
+            # first forward, which never happens for the run's own last epoch.
+            self.epoch_end_calls += 1
+
+        def update_ema(self) -> None:
+            self._ema_count += 1
+            self._ema_epoch.fill_(self._current_epoch)
+
+    node = _Node()
+    node._current_epoch = 0
+    pl_module = SimpleNamespace(pipeline=SimpleNamespace(nodes=[node]))
+    cb = EmaFinalEpochFlush()
+
+    trainer = SimpleNamespace(current_epoch=0, max_epochs=2)  # not the last epoch
+    cb.on_train_epoch_end(trainer, pl_module)
+    assert int(node._ema_count) == 0  # unaffected: a later epoch's forward will defer it
+
+    node._current_epoch = 1
+    trainer = SimpleNamespace(current_epoch=1, max_epochs=2)  # the run's last epoch
+    cb.on_train_epoch_end(trainer, pl_module)
+    assert int(node._ema_count) == 1  # flushed directly, no next epoch needed
+    assert int(node._ema_epoch) == 1
 
 
 def test_map_metric_runs_at_val_and_test_only() -> None:

@@ -29,7 +29,7 @@ from cuvis_ai_core.training import GradientTrainer
 from cuvis_ai_schemas.enums import ExecutionStage
 from cuvis_ai_schemas.execution import Context
 
-__all__ = ["EmaCallback", "MapEvalCallback", "RFDETRGradientTrainer"]
+__all__ = ["EmaCallback", "EmaFinalEpochFlush", "MapEvalCallback", "RFDETRGradientTrainer"]
 # (MapEvalCallback is defined after EmaCallback, which it discovers among the
 # trainer callbacks to evaluate the EMA weight stream.)
 
@@ -284,6 +284,32 @@ class EmaCallback(pl.Callback):
         out = Path(path)
         out.parent.mkdir(parents=True, exist_ok=True)
         torch.save(payload, out)
+
+
+class EmaFinalEpochFlush(pl.Callback):
+    """Applies the node-native EMA's own last epoch-end update directly.
+
+    ``RFDETRTrainable._epoch_end_ema_update`` defers RF-DETR's epoch-end averaging
+    step to the *next* epoch's first forward call, since the live weights do not
+    change in between. The run's own last epoch has no next epoch, so that final
+    update would otherwise never happen, leaving the saved EMA one averaging step
+    short of RF-DETR's own trainer. Add this callback (alongside ``rfdetr_adamw``
+    and a node's ``ema_decay``) to flush it directly at the real epoch boundary.
+
+    Finds every tracked node with ``ema_model`` set; nodes without EMA are skipped.
+    """
+
+    def on_train_epoch_end(self, trainer: pl.Trainer, pl_module: pl.LightningModule) -> None:
+        max_epochs = getattr(trainer, "max_epochs", None)
+        current_epoch = getattr(trainer, "current_epoch", None)
+        if max_epochs is None or current_epoch is None or current_epoch + 1 < max_epochs:
+            return  # not the run's last epoch: the deferred update still has a next one
+        pipeline = getattr(pl_module, "pipeline", None)
+        if pipeline is None:
+            return
+        for node in pipeline.nodes:
+            if getattr(node, "ema_model", None) is not None:
+                node.update_ema()
 
 
 def _cxcywh_norm_to_xyxy_abs(boxes: torch.Tensor, size: int) -> torch.Tensor:
