@@ -620,11 +620,21 @@ class RFDETRSegmenter(Node):
             )
         stream = self.checkpoint_stream
         if stream == "auto":
+            candidates = [
+                name
+                for name, node_state in states.items()
+                if name != self.checkpoint_node and "selected_stream" in node_state
+            ]
+            if len(candidates) > 1:
+                raise ValueError(
+                    f"RFDETRSegmenter: checkpoint_stream='auto' is ambiguous in {weights_path}: "
+                    f"more than one node other than {self.checkpoint_node!r} carries a "
+                    f"selected_stream ({candidates!r}). Set checkpoint_stream explicitly to "
+                    "'regular' or 'ema'."
+                )
             stream = "regular"
-            for name, node_state in states.items():
-                if name != self.checkpoint_node and "selected_stream" in node_state:
-                    stream = "ema" if int(node_state["selected_stream"]) == 1 else "regular"
-                    break
+            if candidates:
+                stream = "ema" if int(states[candidates[0]]["selected_stream"]) == 1 else "regular"
         prefix = "ema_model." if stream == "ema" else "model."
         weights = {k[len(prefix) :]: v for k, v in state.items() if k.startswith(prefix)}
         if not weights:

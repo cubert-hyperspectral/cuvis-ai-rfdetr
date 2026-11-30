@@ -496,6 +496,18 @@ def test_pipeline_loader_resolves_class_count_without_class_names(tmp_path) -> N
     assert _ClassHeadWrapper.created[0]["num_classes"] == 5
 
 
+def test_pipeline_loader_auto_stream_rejects_ambiguous_metrics(tmp_path) -> None:
+    """checkpoint_stream='auto' raises rather than guessing with two trainables' metrics."""
+    _write_run(tmp_path, stream_choice=0)
+    payload = torch.load(tmp_path / "run.pt", weights_only=False)
+    payload["state_dict"]["OtherMapMetric"] = {"selected_stream": torch.tensor(1)}
+    torch.save(payload, tmp_path / "run.pt")
+
+    fake = SimpleNamespace(RFDETRSegMedium=_FakeWrapper)
+    with pytest.raises(ValueError, match="checkpoint_stream"):
+        _segmenter(tmp_path, checkpoint_stream="auto")._build_from_pipeline(fake, "RFDETRSegMedium")
+
+
 # ----------------------------------------------------------------- EMA callback timing
 def test_ema_callback_updates_once_per_optimizer_step_and_at_epoch_end() -> None:
     from cuvis_ai_rfdetr.training import EmaCallback
