@@ -12,6 +12,7 @@ without it; the end-to-end CPU fit is marked slow.
 from __future__ import annotations
 
 import math
+import pickle
 from types import SimpleNamespace
 
 import numpy as np
@@ -530,6 +531,25 @@ def test_pipeline_loader_auto_stream_rejects_ambiguous_metrics(tmp_path) -> None
     fake = SimpleNamespace(RFDETRSegMedium=_FakeWrapper)
     with pytest.raises(ValueError, match="checkpoint_stream"):
         _segmenter(tmp_path, checkpoint_stream="auto")._build_from_pipeline(fake, "RFDETRSegMedium")
+
+
+class _NotAWeight:
+    """Stand-in for an arbitrary unpickled object a weights-only loader must refuse."""
+
+    def __init__(self) -> None:
+        self.payload = "not a tensor"
+
+
+def test_pipeline_loader_rejects_unsafe_pickle_payload(tmp_path) -> None:
+    """A run.pt carrying more than tensors/containers must not unpickle on load."""
+    _write_run(tmp_path, stream_choice=0)
+    payload = torch.load(tmp_path / "run.pt", weights_only=False)
+    payload["extra"] = _NotAWeight()
+    torch.save(payload, tmp_path / "run.pt")
+
+    fake = SimpleNamespace(RFDETRSegMedium=_FakeWrapper)
+    with pytest.raises(pickle.UnpicklingError):
+        _segmenter(tmp_path)._build_from_pipeline(fake, "RFDETRSegMedium")
 
 
 # ----------------------------------------------------------------- EMA callback timing

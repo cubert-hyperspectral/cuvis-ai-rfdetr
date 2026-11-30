@@ -613,7 +613,7 @@ class RFDETRSegmenter(Node):
         if int(hparams.get("num_channels", 3)) != 3:
             raise ValueError("RFDETRSegmenter: the trained network does not take 3-channel images.")
 
-        payload = torch.load(weights_path, map_location="cpu", weights_only=False)
+        payload = torch.load(weights_path, map_location="cpu", weights_only=True)
         states = payload.get("state_dict", payload)
         state = states.get(self.checkpoint_node)
         if state is None:
