@@ -414,6 +414,22 @@ class RFDETRTrainable(Node):
         self._native_tf_cache: dict[str, Any] = {}
         _optim.track_trainable(self)
 
+    def _load_from_state_dict(
+        self, state_dict, prefix, local_metadata, strict, missing_keys, unexpected_keys, error_msgs
+    ) -> None:
+        """Fill ``_ema_count``/``_ema_epoch`` with their defaults when absent.
+
+        A pipeline saved before this PR has neither buffer; strict loading must not
+        fail on just these two keys, since EMA being new state, not an option, is
+        meant to leave an existing saved training unaffected.
+        """
+        for key, default in ((prefix + "_ema_count", 0), (prefix + "_ema_epoch", -1)):
+            if key not in state_dict and key not in missing_keys:
+                state_dict[key] = torch.full((), default, dtype=torch.long)
+        super()._load_from_state_dict(
+            state_dict, prefix, local_metadata, strict, missing_keys, unexpected_keys, error_msgs
+        )
+
     # -- freeze / unfreeze must reach the registered submodule -----------------
     def unfreeze(self) -> None:
         super().unfreeze()

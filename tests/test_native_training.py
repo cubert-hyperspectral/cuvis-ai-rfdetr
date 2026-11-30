@@ -284,6 +284,26 @@ def test_trainable_rejects_bad_native_arguments(kwargs: dict, match: str) -> Non
         RFDETRTrainable(dataset_dir=".", segmentation=True, **kwargs)
 
 
+def test_load_state_dict_tolerates_a_pre_ema_state_dict() -> None:
+    """A pipeline saved before the EMA buffers existed still loads strict=True."""
+    from cuvis_ai_rfdetr.node.rfdetr_trainable import RFDETRTrainable
+
+    node = RFDETRTrainable.__new__(RFDETRTrainable)
+    torch.nn.Module.__init__(node)
+    node.model = torch.nn.Linear(2, 2)
+    node.register_buffer("_ema_count", torch.zeros((), dtype=torch.long))
+    node.register_buffer("_ema_epoch", torch.full((), -1, dtype=torch.long))
+
+    pre_ema_state = {k: v for k, v in node.state_dict().items() if not k.startswith("_ema_")}
+    assert "_ema_count" not in pre_ema_state and "_ema_epoch" not in pre_ema_state
+
+    node._ema_count.fill_(7)  # prove the defaults come from loading, not leftover state
+    node._ema_epoch.fill_(3)
+    node.load_state_dict(pre_ema_state, strict=True)
+    assert int(node._ema_count) == 0
+    assert int(node._ema_epoch) == -1
+
+
 # ----------------------------------------------------------------- mAP metric
 def test_convert_targets_scales_boxes_and_resizes_masks() -> None:
     from cuvis_ai_rfdetr.node.rfdetr_map_metric import convert_preds, convert_targets
