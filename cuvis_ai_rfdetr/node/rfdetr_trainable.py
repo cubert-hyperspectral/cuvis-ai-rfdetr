@@ -94,10 +94,15 @@ class RFDETRTrainable(Node):
       the single-class case (``1`` for a Roboflow-style ``["fo-background", "fo"]``).
     - ``jpeg_roundtrip`` / ``jpeg_quality``: encode and decode every image as JPEG
       before the model, for recipes whose original training images were JPEG files.
+      Goes through :func:`cuvis_ai_rfdetr.functional.to_uint8_frames`, which detaches
+      and converts to numpy: no gradient reaches anything upstream of this node's input
+      while enabled.
     - ``native_transforms``: run RF-DETR's own train / val transforms per image (from
       the model and train configs; ``aug_config`` picks the augmentation, e.g. the
       ``"rfdetr_1_8"`` preset) and pad the batch like RF-DETR's data loader. Replaces
-      the fixed resize and the internal normalization.
+      the fixed resize and the internal normalization. Also goes through
+      :func:`cuvis_ai_rfdetr.functional.to_uint8_frames`, with the same no-gradient
+      restriction on this node's input.
     - ``eval_tile_rows`` / ``eval_row_starts``: at val/test, cut each frame into these
       row tiles before the model (training crops come from an upstream crop transform).
     - ``ema_decay`` / ``ema_tau``: keep RF-DETR's weight average (``ema_model``),

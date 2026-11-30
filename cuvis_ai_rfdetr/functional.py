@@ -63,6 +63,10 @@ def to_uint8_frames(rgb_image: Tensor) -> np.ndarray:
 
     Auto-detects the value range: inputs whose maximum is <= 1.5 are treated
     as 0-1 and scaled by 255; everything else is assumed to already be 0-255.
+
+    Detaches and converts to numpy, so no gradient reaches anything upstream of
+    this call: a path that goes through here (``jpeg_roundtrip``, ``native_transforms``)
+    cannot be trained end to end through its input.
     """
     x = rgb_image.detach().to(device="cpu", dtype=torch.float32)
     if x.numel() > 0 and float(x.max()) <= 1.5:

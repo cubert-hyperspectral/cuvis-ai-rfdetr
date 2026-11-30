@@ -228,8 +228,8 @@ RF-DETR's trainer does. All are off by default.
 | piece | how |
 | --- | --- |
 | class head sized from a class list | `class_names` on `RFDETRTrainable`, `RFDETRCriterionLoss` and `RFDETRMapMetric`; `target_class_id` is the label of every object in the single-class case (`1` for `["fo-background", "fo"]`) |
-| JPEG inputs | `jpeg_roundtrip` / `jpeg_quality` on `RFDETRTrainable` (for recipes trained on JPEG files) |
-| RF-DETR's transforms and batch padding | `native_transforms: true`; the train / val transforms come from RF-DETR's own builder with the variant's train config (square resize, multi-scale, `do_random_resize_via_padding`); `aug_config` picks the augmentation: `null` = the installed RF-DETR's default, `"rfdetr_1_8"` = the Albumentations default RF-DETR used before 1.9 (needs the `augment` extra) |
+| JPEG inputs | `jpeg_roundtrip` / `jpeg_quality` on `RFDETRTrainable` (for recipes trained on JPEG files); detaches and goes through numpy, so no gradient reaches anything upstream of the node's input while enabled |
+| RF-DETR's transforms and batch padding | `native_transforms: true`; the train / val transforms come from RF-DETR's own builder with the variant's train config (square resize, multi-scale, `do_random_resize_via_padding`); `aug_config` picks the augmentation: `null` = the installed RF-DETR's default, `"rfdetr_1_8"` = the Albumentations default RF-DETR used before 1.9 (needs the `augment` extra); same no-gradient restriction as `jpeg_roundtrip` above |
 | fixed-row evaluation tiles | `eval_tile_rows` / `eval_row_starts` (training crops come from an upstream crop transform) |
 | per-layer learning rates and EMA | `optimizer: {name: rfdetr_adamw}` in the trainrun; `ema_decay` / `ema_tau` and `lr_encoder` / `lr_vit_layer_decay` / `lr_component_decay` on `RFDETRTrainable` (defaults: RF-DETR's train config) |
 | best checkpoint by mAP over live and EMA weights | `RFDETRMapMetric` as a metric node, checkpoint `monitor: MapMetric/best_mAP_50_95`, `mode: max` |
