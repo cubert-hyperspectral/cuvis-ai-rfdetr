@@ -94,13 +94,23 @@ def _tensorrt() -> Any:
 
 
 def engine_file_name(
-    precision: str, resolution: int, device: torch.device | str | int | None = None
+    precision: str,
+    resolution: int,
+    device: torch.device | str | int | None = None,
+    stream: str | None = None,
 ) -> str:
-    """This machine's engine file for ``precision`` / ``resolution``.
+    """This machine's engine file for ``precision`` / ``resolution`` / ``stream``.
 
-    ``<precision>_r<resolution>_<gpu tag>_trt<TensorRT version>.engine``.
+    ``<precision>_r<resolution>[_<stream>]_<gpu tag>_trt<TensorRT version>.engine``.
+    ``stream`` (``"regular"`` or ``"ema"``) tells apart the two networks a
+    ``checkpoint_loader="pipeline"`` checkpoint can hold; left out (or ``"regular"``,
+    the implicit default before this field existed) it is omitted from the name, so
+    engines built before this field keeps its own file.
     """
-    return core.engine_file_name(precision, f"r{int(resolution)}", device=device, trt=_tensorrt())
+    part = stream if stream and stream != "regular" else ""
+    return core.engine_file_name(
+        precision, f"r{int(resolution)}", part, device=device, trt=_tensorrt()
+    )
 
 
 def default_engine_dir(checkpoint_path: str | None) -> str:
@@ -114,18 +124,23 @@ def _has_checkpoint(checkpoint_path: str | None) -> bool:
     return checkpoint_path is not None and os.path.isfile(checkpoint_path)
 
 
-def _expected(checkpoint_path: str | None) -> dict[str, Any]:
-    """What an engine's build record must say: the MD5 of the checkpoint, when there is one."""
-    return (
+def _expected(checkpoint_path: str | None, stream: str | None = None) -> dict[str, Any]:
+    """What an engine's build record must say: the checkpoint MD5 and the selected stream."""
+    expected: dict[str, Any] = (
         {"checkpoint_md5": checkpoint_md5(checkpoint_path)}
         if _has_checkpoint(checkpoint_path)
         else {}
     )
+    if stream:
+        expected["checkpoint_stream"] = stream
+    return expected
 
 
-def check_engine_matches(engine_path: str, checkpoint_path: str | None) -> None:
-    """Refuse an engine whose build record says it was compiled from a different checkpoint."""
-    core.check_engine_record(engine_path, _expected(checkpoint_path))
+def check_engine_matches(
+    engine_path: str, checkpoint_path: str | None, stream: str | None = None
+) -> None:
+    """Refuse an engine whose build record names another checkpoint or stream."""
+    core.check_engine_record(engine_path, _expected(checkpoint_path, stream))
 
 
 def engine_location(
@@ -135,7 +150,8 @@ def engine_location(
 
     Lookup: ``<engine folder>/<fingerprint>/``, ``<engine folder>/`` (0.5.1), ``<engine root>/<fingerprint>/``,
     ``<engine root>/``; the engine folder is ``engine_dir`` or ``<checkpoint>.trt``. Without a checkpoint file there is
-    nothing to fingerprint: the flat folders are searched and nothing is built.
+    nothing to fingerprint: the flat folders are searched and nothing is built. ``file_name`` already carries the
+    selected stream (see :func:`engine_file_name`), so the stream needs no separate place in the path.
     """
     fingerprint = weights_fingerprint(checkpoint_path) if _has_checkpoint(checkpoint_path) else None
     return core.engine_location(
@@ -147,14 +163,18 @@ def engine_location(
 
 
 def find_engine(
-    file_name: str, checkpoint_path: str | None, engine_dir: str | None = None
+    file_name: str,
+    checkpoint_path: str | None,
+    engine_dir: str | None = None,
+    stream: str | None = None,
 ) -> str | None:
-    """The first existing engine of :func:`engine_location`, checked against its checkpoint; ``None`` if none.
+    """The first existing engine of :func:`engine_location`, checked against its checkpoint and stream; ``None`` if none.
 
-    An engine whose build record names another checkpoint is refused (:func:`check_engine_matches`), not skipped.
+    An engine whose build record names another checkpoint or stream is refused (:func:`check_engine_matches`), not
+    skipped.
     """
     found = core.find_engine(
-        engine_location(file_name, checkpoint_path, engine_dir), _expected(checkpoint_path)
+        engine_location(file_name, checkpoint_path, engine_dir), _expected(checkpoint_path, stream)
     )
     return None if found is None else str(found)
 
@@ -186,12 +206,13 @@ def compile_network(
     *,
     checkpoint_path: str | None = None,
     variant: str | None = None,
+    stream: str | None = None,
 ) -> tuple[Any, dict[str, Any]]:
     """Export the network of ``model`` to ONNX and compile it; the serialized engine and the RF-DETR build record.
 
-    The record holds what is specific to RF-DETR (precision, TF32, resolution, variant, checkpoint and its MD5,
-    rfdetr version); :func:`cuvis_ai_core.utils.trt_engine.build_engine_once` adds the engine name, the TensorRT,
-    torch and GPU fields and the build time.
+    The record holds what is specific to RF-DETR (precision, TF32, resolution, variant, checkpoint and its MD5, the
+    selected stream, rfdetr version); :func:`cuvis_ai_core.utils.trt_engine.build_engine_once` adds the engine name,
+    the TensorRT, torch and GPU fields and the build time.
     """
     if precision not in PRECISIONS:
         raise ValueError(f"precision must be one of {PRECISIONS}, got {precision!r}.")
@@ -208,6 +229,7 @@ def compile_network(
         "checkpoint_md5": checkpoint_md5(checkpoint_path)
         if _has_checkpoint(checkpoint_path)
         else None,
+        "checkpoint_stream": stream,
         "rfdetr": _version("rfdetr"),
     }
     return blob, record
@@ -220,6 +242,7 @@ def build_engine(
     *,
     checkpoint_path: str | None = None,
     variant: str | None = None,
+    stream: str | None = None,
 ) -> dict[str, Any]:
     """Build and save a TensorRT engine for the network of ``model`` at ``engine_path``; returns its build record.
 
@@ -228,7 +251,7 @@ def build_engine(
     """
     t0 = time.perf_counter()
     blob, plugin_record = compile_network(
-        model, precision, checkpoint_path=checkpoint_path, variant=variant
+        model, precision, checkpoint_path=checkpoint_path, variant=variant, stream=stream
     )
     trt = _tensorrt()
     record = {
@@ -253,6 +276,7 @@ def build_missing_engine(
     checkpoint_path: str,
     engine_dir: str | None = None,
     variant: str | None = None,
+    stream: str | None = None,
     force: bool = False,
     command: str | None = None,
 ) -> str:
@@ -273,9 +297,11 @@ def build_missing_engine(
     path = core.build_engine_once(
         engine_location(file_name, checkpoint_path, engine_dir),
         file_name,
-        lambda: compile_network(model, precision, checkpoint_path=checkpoint_path, variant=variant),
+        lambda: compile_network(
+            model, precision, checkpoint_path=checkpoint_path, variant=variant, stream=stream
+        ),
         command=command,
-        expected=_expected(checkpoint_path),
+        expected=_expected(checkpoint_path, stream),
         force=force,
     )
     return str(path)

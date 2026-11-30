@@ -41,7 +41,7 @@ def _isolated(monkeypatch, tmp_path):
     monkeypatch.setattr(
         trt_engine,
         "engine_file_name",
-        lambda precision, resolution, device=None: f"{precision}_r{resolution}.engine",
+        lambda precision, resolution, device=None, stream=None: f"{precision}_r{resolution}.engine",
     )
     monkeypatch.setattr(trt_engine, "compile_network", _fail)
     monkeypatch.setenv("CUVIS_MODEL_CACHE_DIR", str(tmp_path / "model_cache"))

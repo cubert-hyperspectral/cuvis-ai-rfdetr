@@ -459,8 +459,9 @@ class RFDETRSegmenter(Node):
         if device.type != "cuda":
             raise RuntimeError("RFDETRSegmenter: backend='tensorrt' needs a CUDA device.")
         resolution = int(model.model.resolution)
-        name = trt_engine.engine_file_name(self.precision, resolution, device)
-        path = trt_engine.find_engine(name, self.checkpoint_path, self.engine_dir)
+        stream = getattr(self, "loaded_stream", None)
+        name = trt_engine.engine_file_name(self.precision, resolution, device, stream=stream)
+        path = trt_engine.find_engine(name, self.checkpoint_path, self.engine_dir, stream=stream)
         if path is None:
             path = self._build_engine(model, name, resolution)
         engine = trt_engine.TensorRTEngine(
@@ -507,6 +508,7 @@ class RFDETRSegmenter(Node):
             checkpoint_path=self.checkpoint_path,
             engine_dir=self.engine_dir,
             variant=self.variant,
+            stream=getattr(self, "loaded_stream", None),
             command=command,
         )
 

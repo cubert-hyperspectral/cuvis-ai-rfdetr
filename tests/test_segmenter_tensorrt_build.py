@@ -45,7 +45,7 @@ class FakeBuilds:
         self.seconds, self.error = seconds, error
         self.lock = threading.Lock()
 
-    def __call__(self, model, precision, *, checkpoint_path=None, variant=None):
+    def __call__(self, model, precision, *, checkpoint_path=None, variant=None, stream=None):
         with self.lock:
             self.paths.append(precision)
         time.sleep(self.seconds)
@@ -69,7 +69,9 @@ def env(monkeypatch, tmp_path):
     monkeypatch.setattr(
         trt_engine,
         "engine_file_name",
-        lambda precision, resolution, device=None: f"{precision}_r{resolution}.engine",
+        lambda precision, resolution, device=None, stream=None: (
+            f"{precision}_r{resolution}{'_' + stream if stream and stream != 'regular' else ''}.engine"
+        ),
     )
     monkeypatch.setattr(trt_engine, "TensorRTEngine", _LoadedEngine)
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
@@ -130,6 +132,39 @@ def test_engine_location_order(env) -> None:
         assert flat == trt_engine.EngineLocation(
             (Path("/engines") / "e.engine", root / "e.engine"), ()
         )
+
+
+def test_engine_file_name_and_build_record_tell_streams_apart(env) -> None:
+    """A regular-weight engine and an ema-weight engine of the same checkpoint must not collide."""
+    regular_name = trt_engine.engine_file_name("fp16", 8, stream="regular")
+    ema_name = trt_engine.engine_file_name("fp16", 8, stream="ema")
+    assert regular_name != ema_name
+    assert "ema" in ema_name and "ema" not in regular_name
+    # a build with no stream given (the non-pipeline loaders) keeps the pre-existing name
+    assert trt_engine.engine_file_name("fp16", 8) == regular_name
+
+    checkpoint = str(env.checkpoint)
+    base = f"{checkpoint}.trt"
+    os.makedirs(os.path.join(base, trt_engine.weights_fingerprint(checkpoint)))
+    engine_path = os.path.join(base, trt_engine.weights_fingerprint(checkpoint), regular_name)
+    open(engine_path, "wb").close()
+    with open(f"{engine_path}.json", "w") as f:
+        json.dump(
+            {
+                "checkpoint_md5": trt_engine.checkpoint_md5(checkpoint),
+                "checkpoint_stream": "regular",
+            },
+            f,
+        )
+
+    # looking the regular-weight engine up by name finds it and accepts the record
+    found = trt_engine.find_engine(regular_name, checkpoint, stream="regular")
+    assert found == engine_path
+    # looking the ema engine up uses a different file name, so the regular build is not reused
+    assert trt_engine.find_engine(ema_name, checkpoint, stream="ema") is None
+    # and the regular-weight engine's own record would be refused for an ema request
+    with pytest.raises(RuntimeError, match="checkpoint_stream"):
+        trt_engine.check_engine_matches(engine_path, checkpoint, stream="ema")
 
 
 def test_fingerprint_folder_wins_over_a_stale_engine_of_0_5_1(env, monkeypatch) -> None:
