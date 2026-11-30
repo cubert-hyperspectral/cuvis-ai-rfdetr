@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-11-30
+
 ### Added
 - Pipeline training that matches RF-DETR's own trainer, usable from a trainrun YAML (CuvisNEXT).
   All new options are off by default; existing trainings are unchanged.
