@@ -241,9 +241,13 @@ built-ins since cuvis-ai 0.19.1:
 | `ScoreIntersection` | `ScoreMapFusion(mode="min")` |
 | `FixedPCAProjection(projection_path=...)` | `cuvis_ai.node.dimensionality_reduction.FixedPCAProjection` |
 
+The built-in replacements need cuvis-ai 0.19.1 or later; the automatic rewrite below needs
+cuvis-ai 0.21.0 or later.
+
 cuvis-ai's `migrate-plugin-nodes` rewrites a pipeline and its `.pt` (the `min`, `max` and `mean`
-modes bit for bit). For ensembles feed un-thresholded maps (segmenter `threshold` ≈ 0.05) and
-threshold the fused map once downstream.
+modes bit for bit). It refuses `gmean` (the old `ScoreFusion` default) and `wmean`; rewrite those
+to `ScoreMapFusion` by hand. For ensembles feed un-thresholded maps (segmenter `threshold` ≈ 0.05)
+and threshold the fused map once downstream.
 
 - `SamShellGate(reference, threshold_deg)` — `scores [B, H, W, 1]` in and out; zero the scores where the
   raw-cosine spectral angle of the pixel's full spectrum (`cube`) to a fixed

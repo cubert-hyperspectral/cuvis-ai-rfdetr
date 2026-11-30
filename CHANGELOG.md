@@ -6,9 +6,11 @@
 - Removed `ScoreFusion`, `ScoreIntersection` and `FixedPCAProjection`, which are cuvis-ai built-ins
   since cuvis-ai 0.19.1: `cuvis_ai.node.fusion.ScoreMapFusion` fuses any number of maps
   (`ScoreIntersection` is its `min` mode) and `cuvis_ai.node.dimensionality_reduction.FixedPCAProjection`
-  loads the frozen projection. cuvis-ai's `migrate-plugin-nodes` rewrites a pipeline and its `.pt`
-  (`min`, `max` and `mean` bit for bit); a pipeline that still names the old classes needs a 0.5.x
-  release. There was no deprecation release.
+  loads the frozen projection. The built-in replacements need cuvis-ai 0.19.1 or later; the
+  automatic migration needs cuvis-ai 0.21.0 or later. cuvis-ai's `migrate-plugin-nodes` rewrites a
+  pipeline and its `.pt` (`min`, `max` and `mean` bit for bit) but refuses `gmean` (the old
+  `ScoreFusion` default) and `wmean`, which need a manual rewrite to `ScoreMapFusion`; a pipeline
+  that still names the old classes needs a 0.5.x release. There was no deprecation release.
 
 ### Changed
 - Documented that the inference nodes `RFDETRSegmenter` and `RFDETRDetector` keep their network
