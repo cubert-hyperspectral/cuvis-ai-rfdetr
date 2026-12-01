@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+### Fixed
+- `CarlSegmenter` loads its CARL checkpoint with `torch.load(weights_only=True)`. It used
+  `weights_only=False`, which runs any code pickled into the file. A checkpoint that holds more than
+  tensors, containers and plain values now fails to load with `pickle.UnpicklingError`.
+- The release workflow attaches only the wheel and the sdist to a GitHub release. Since 0.5.1 every
+  release also carried the `.gitignore` that `uv build` writes into `dist/` (as `default.gitignore`).
+
 ## [0.6.0] - 2026-11-30
 
 ### Added

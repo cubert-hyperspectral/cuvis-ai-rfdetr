@@ -1,5 +1,9 @@
 """CarlSegmenter: lazy construction (no CARL import) and the preprocessing golden reference."""
 
+import pickle
+import sys
+
+import pytest
 import torch
 
 from cuvis_ai_rfdetr.node.carl_segmenter import CarlSegmenter
@@ -45,3 +49,72 @@ def test_band_step_and_compile_hparams_round_trip():
     assert node.hparams["band_step"] == 2 and node.hparams["compile"] is True
     assert node.band_step == 2 and node.compile is True
     assert node.hparams["compile_cache_dir"] == "/cache"
+
+
+class _NotAWeight:
+    """Stand-in for an arbitrary unpickled object a weights-only loader must refuse."""
+
+    def __init__(self) -> None:
+        self.payload = "not a tensor"
+
+
+_FAKE_TRAINER = """
+import torch
+
+
+class ViTAdapterTrainer(torch.nn.Module):
+    def __init__(self, cfg):
+        super().__init__()
+        self.cfg = cfg
+        self.model = torch.nn.Linear(2, 2)
+"""
+
+
+def _fake_carl(tmp_path, monkeypatch, checkpoint: dict) -> CarlSegmenter:
+    """A CARL checkout with a two-weight trainer, its config and ``checkpoint`` saved next to it."""
+    trainer = tmp_path / "carl" / "segmentation_heads" / "upernet" / "trainer.py"
+    trainer.parent.mkdir(parents=True)
+    trainer.write_text(_FAKE_TRAINER)
+    (tmp_path / "cfg.yaml").write_text("image_size: 16\n")
+    torch.save(checkpoint, tmp_path / "c.ckpt")
+    for name in [m for m in sys.modules if m.split(".")[0] == "segmentation_heads"]:
+        monkeypatch.delitem(sys.modules, name)
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    node = CarlSegmenter(
+        checkpoint_path=str(tmp_path / "c.ckpt"),
+        config_path=str(tmp_path / "cfg.yaml"),
+        carl_repo=str(tmp_path / "carl"),
+    )
+    node._device = torch.device("cpu")
+    return node
+
+
+def _lightning_checkpoint() -> dict:
+    """The keys a Lightning checkpoint carries, with plain values only."""
+    weight = torch.arange(4, dtype=torch.float32).reshape(2, 2)
+    return {
+        "epoch": 3,
+        "global_step": 120,
+        "pytorch-lightning_version": "2.6.6",
+        "state_dict": {"model.weight": weight, "model.bias": torch.ones(2)},
+        "hyper_parameters": {"cfg": {"image_size": 16, "classes": ["background", "shell"]}},
+        "optimizer_states": [{"state": {}, "param_groups": [{"lr": 1e-4, "params": [0, 1]}]}],
+        "lr_schedulers": [],
+    }
+
+
+def test_ensure_model_loads_a_lightning_checkpoint_with_plain_metadata(tmp_path, monkeypatch):
+    node = _fake_carl(tmp_path, monkeypatch, _lightning_checkpoint())
+    model = node._ensure_model()
+    assert torch.equal(model.model.weight, torch.arange(4, dtype=torch.float32).reshape(2, 2))
+    assert torch.equal(model.model.bias, torch.ones(2))
+    assert not model.training
+
+
+def test_ensure_model_refuses_a_checkpoint_carrying_an_arbitrary_object(tmp_path, monkeypatch):
+    checkpoint = _lightning_checkpoint()
+    checkpoint["extra"] = _NotAWeight()
+    node = _fake_carl(tmp_path, monkeypatch, checkpoint)
+    with pytest.raises(pickle.UnpicklingError):
+        node._ensure_model()
+    assert node._model is None

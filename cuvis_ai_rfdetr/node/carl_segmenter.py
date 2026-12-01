@@ -116,7 +116,7 @@ class CarlSegmenter(Node):
             with open(self.config_path) as fh:
                 cfg = yaml.safe_load(fh)
             m = ViTAdapterTrainer(cfg)
-            sd = torch.load(self.checkpoint_path, map_location="cpu", weights_only=False)
+            sd = torch.load(self.checkpoint_path, map_location="cpu", weights_only=True)
             m.load_state_dict(sd.get("state_dict", sd), strict=False)
             self._model = m.to(self._device).eval()
             if self.compile and self._device.type == "cuda":
