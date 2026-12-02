@@ -70,16 +70,28 @@ class ViTAdapterTrainer(torch.nn.Module):
 """
 
 
-def _fake_carl(tmp_path, monkeypatch, checkpoint: dict) -> CarlSegmenter:
+def _carl_module_names() -> list[str]:
+    return [name for name in sys.modules if name.split(".")[0] == "segmentation_heads"]
+
+
+@pytest.fixture
+def isolated_carl_import(monkeypatch):
+    """Hide imported CARL modules during the test, drop the fake ones it imports, restore the rest."""
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    hidden = {name: sys.modules.pop(name) for name in _carl_module_names()}
+    yield
+    for name in _carl_module_names():
+        del sys.modules[name]
+    sys.modules.update(hidden)
+
+
+def _fake_carl(tmp_path, checkpoint: dict) -> CarlSegmenter:
     """A CARL checkout with a two-weight trainer, its config and ``checkpoint`` saved next to it."""
     trainer = tmp_path / "carl" / "segmentation_heads" / "upernet" / "trainer.py"
     trainer.parent.mkdir(parents=True)
     trainer.write_text(_FAKE_TRAINER)
     (tmp_path / "cfg.yaml").write_text("image_size: 16\n")
     torch.save(checkpoint, tmp_path / "c.ckpt")
-    for name in [m for m in sys.modules if m.split(".")[0] == "segmentation_heads"]:
-        monkeypatch.delitem(sys.modules, name)
-    monkeypatch.setattr(sys, "path", list(sys.path))
     node = CarlSegmenter(
         checkpoint_path=str(tmp_path / "c.ckpt"),
         config_path=str(tmp_path / "cfg.yaml"),
@@ -103,18 +115,25 @@ def _lightning_checkpoint() -> dict:
     }
 
 
-def test_ensure_model_loads_a_lightning_checkpoint_with_plain_metadata(tmp_path, monkeypatch):
-    node = _fake_carl(tmp_path, monkeypatch, _lightning_checkpoint())
+@pytest.mark.usefixtures("isolated_carl_import")
+def test_ensure_model_loads_a_lightning_checkpoint_with_plain_metadata(tmp_path):
+    node = _fake_carl(tmp_path, _lightning_checkpoint())
     model = node._ensure_model()
     assert torch.equal(model.model.weight, torch.arange(4, dtype=torch.float32).reshape(2, 2))
     assert torch.equal(model.model.bias, torch.ones(2))
     assert not model.training
 
 
-def test_ensure_model_refuses_a_checkpoint_carrying_an_arbitrary_object(tmp_path, monkeypatch):
+@pytest.mark.usefixtures("isolated_carl_import")
+def test_ensure_model_refuses_a_checkpoint_carrying_an_arbitrary_object(tmp_path):
     checkpoint = _lightning_checkpoint()
     checkpoint["extra"] = _NotAWeight()
-    node = _fake_carl(tmp_path, monkeypatch, checkpoint)
-    with pytest.raises(pickle.UnpicklingError):
+    node = _fake_carl(tmp_path, checkpoint)
+    with pytest.raises(pickle.UnpicklingError) as refused:
         node._ensure_model()
+    message = str(refused.value)
+    assert str(tmp_path / "c.ckpt") in message
+    assert "state_dict" in message
+    assert "torch.serialization.add_safe_globals" in message
+    assert isinstance(refused.value.__cause__, pickle.UnpicklingError)
     assert node._model is None

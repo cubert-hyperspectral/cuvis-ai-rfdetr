@@ -13,6 +13,7 @@ when it is absent). Planned to move to its own plugin repository; see the README
 from __future__ import annotations
 
 import os
+import pickle
 import sys
 from typing import Any
 
@@ -116,7 +117,15 @@ class CarlSegmenter(Node):
             with open(self.config_path) as fh:
                 cfg = yaml.safe_load(fh)
             m = ViTAdapterTrainer(cfg)
-            sd = torch.load(self.checkpoint_path, map_location="cpu", weights_only=True)
+            try:
+                sd = torch.load(self.checkpoint_path, map_location="cpu", weights_only=True)
+            except pickle.UnpicklingError as exc:
+                raise pickle.UnpicklingError(
+                    f"CarlSegmenter: {self.checkpoint_path} holds objects that a weights-only load "
+                    "refuses (the cause below names them). If you trust the file, re-save its "
+                    "state_dict with torch.save, or register those types with "
+                    "torch.serialization.add_safe_globals before the first forward."
+                ) from exc
             m.load_state_dict(sd.get("state_dict", sd), strict=False)
             self._model = m.to(self._device).eval()
             if self.compile and self._device.type == "cuda":
