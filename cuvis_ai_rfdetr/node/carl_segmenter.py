@@ -121,10 +121,12 @@ class CarlSegmenter(Node):
                 sd = torch.load(self.checkpoint_path, map_location="cpu", weights_only=True)
             except pickle.UnpicklingError as exc:
                 raise pickle.UnpicklingError(
-                    f"CarlSegmenter: {self.checkpoint_path} holds objects that a weights-only load "
-                    "refuses (the cause below names them). If you trust the file, re-save its "
-                    "state_dict with torch.save, or register those types with "
-                    "torch.serialization.add_safe_globals before the first forward."
+                    f"CarlSegmenter: torch.load(weights_only=True) could not load "
+                    f"{self.checkpoint_path}; the cause below says why. If it is a trusted "
+                    "checkpoint that holds more than tensors and plain values, re-save its "
+                    "state_dict with torch.save; a Python caller can instead register the types "
+                    "the cause names with torch.serialization.add_safe_globals before the first "
+                    "forward."
                 ) from exc
             m.load_state_dict(sd.get("state_dict", sd), strict=False)
             self._model = m.to(self._device).eval()

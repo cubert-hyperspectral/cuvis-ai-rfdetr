@@ -3,6 +3,7 @@
 import pickle
 import sys
 
+import numpy as np
 import pytest
 import torch
 
@@ -134,6 +135,30 @@ def test_ensure_model_refuses_a_checkpoint_carrying_an_arbitrary_object(tmp_path
     message = str(refused.value)
     assert str(tmp_path / "c.ckpt") in message
     assert "state_dict" in message
+    assert "Python caller" in message
     assert "torch.serialization.add_safe_globals" in message
     assert isinstance(refused.value.__cause__, pickle.UnpicklingError)
     assert node._model is None
+
+
+@pytest.mark.usefixtures("isolated_carl_import")
+def test_ensure_model_names_the_path_when_checkpoint_path_is_not_a_checkpoint(tmp_path):
+    node = _fake_carl(tmp_path, _lightning_checkpoint())
+    node.checkpoint_path = str(tmp_path / "cfg.yaml")
+    with pytest.raises(pickle.UnpicklingError) as refused:
+        node._ensure_model()
+    message = str(refused.value)
+    assert f"could not load {tmp_path / 'cfg.yaml'}" in message
+    assert node._model is None
+
+
+@pytest.mark.usefixtures("isolated_carl_import")
+def test_ensure_model_loads_the_resaved_state_dict_of_a_refused_numpy_checkpoint(tmp_path):
+    checkpoint = _lightning_checkpoint()
+    checkpoint["hyper_parameters"]["cfg"]["lr"] = np.float64(1e-4)
+    node = _fake_carl(tmp_path, checkpoint)
+    with pytest.raises(pickle.UnpicklingError):
+        node._ensure_model()
+    torch.save(checkpoint["state_dict"], tmp_path / "c.ckpt")
+    model = node._ensure_model()
+    assert torch.equal(model.model.weight, torch.arange(4, dtype=torch.float32).reshape(2, 2))

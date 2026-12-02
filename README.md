@@ -310,7 +310,10 @@ cube (`cube` + `wavelengths`) → `scores` (probability of `score_class`) +
 `labels` (argmax map). CARL itself is imported lazily from `carl_repo` on the
 first forward, so pipelines build without it. Speed knobs: `precision`
 (`bf16` default), `band_step` (every k-th band), `compile` (+
-`compile_cache_dir` for a warm inductor cache).
+`compile_cache_dir` for a warm inductor cache). The checkpoint is loaded with
+`torch.load(weights_only=True)`, so it may hold only tensors, containers and
+plain values; for a trusted checkpoint that holds more, re-save its
+`state_dict` with `torch.save` and point `checkpoint_path` at that file.
 
 ## Training transforms for `AugmentationCompose`
 
