@@ -234,7 +234,7 @@ RF-DETR's trainer does. All are off by default.
 | best checkpoint by mAP over live and EMA weights | `RFDETRMapMetric` as a metric node, checkpoint `monitor: MapMetric/best_mAP_50_95`, `mode: max`; single-process validation, each DDP rank reports its own shard's mAP (no cross-rank merge) |
 | gradient clipping, accumulation, mixed precision | the trainrun's `gradient_clip_val` (0.1), `accumulate_grad_batches`, `precision` |
 | prediction from the saved run | `RFDETRSegmenter(checkpoint_loader="pipeline", checkpoint_path=<run>/saved/trainrun_pipeline.pt)`; takes the settings from the run's yaml and the weights the metric recorded as best |
-| prediction from the training graph itself | `RFDETRScoreMap` on the training node's `outputs` and `ema_outputs`, with the node's input image as `reference` and `tile_rows` / `row_starts` set to `eval_tile_rows` / `eval_row_starts`; a `[B, H, W, 1]` map like `RFDETRSegmenter`'s `scores`, at val, test and inference only, so the same pipeline trains and predicts |
+| prediction from the training graph itself | `RFDETRScoreMap` on the training node's `outputs` and `ema_outputs`, with the node's input image as `reference`, and `variant`, `resolution`, `tile_rows` / `row_starts` set to the training node's `variant`, `resolution`, `eval_tile_rows` / `eval_row_starts`; a `[B, H, W, 1]` map like `RFDETRSegmenter`'s `scores`, at val, test and inference only, so the same pipeline trains and predicts. `stream: ema` needs `ema_decay` on the training node; without it the map shows the live weights for the whole run, with one warning in the log |
 
 `rfdetr_adamw` is registered in cuvis-ai-core's optimizer registry when the
 training node's module is imported. It is a bridge until core lets a node
@@ -273,7 +273,7 @@ The same options in a training graph (segmentation medium, two classes):
   hparams: {variant: medium, segmentation: true, resolution: 624, class_names: [fo-background, fo]}
 - name: ScoreMap
   class_name: cuvis_ai_rfdetr.node.rfdetr_score_map.RFDETRScoreMap
-  hparams: {variant: medium, class_filter: 1, tile_rows: 405, row_starts: [0, 291, 582]}
+  hparams: {variant: medium, resolution: 624, class_filter: 1, tile_rows: 405, row_starts: [0, 291, 582]}
 ```
 
 `ScoreMap` takes `RFDETR.outputs.outputs`, `RFDETR.outputs.ema_outputs` and the image wired to
