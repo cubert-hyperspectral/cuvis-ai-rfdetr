@@ -605,7 +605,18 @@ class RFDETRTrainable(Node):
         else:
             samples, targets = self._resized_samples(rgb_image, targets_mask, stage)
 
-        outputs = self.model(samples, targets if targets else None)
+        if in_train:
+            outputs = self.model(samples, targets if targets else None)
+        else:
+            # Outside TRAIN the live model runs in eval mode, as RF-DETR evaluates it, even when
+            # the node was left in train mode (a loader that never calls .eval()): in train mode
+            # LW-DETR adds its extra query groups and the sparse mask head.
+            was_training = self.model.training
+            self.model.eval()
+            try:
+                outputs = self.model(samples, targets if targets else None)
+            finally:
+                self.model.train(was_training)
         result: dict[str, Any] = {"outputs": outputs, "targets": targets}
         if not in_train and self.ema_model is not None and int(self._ema_count) > 0:
             was_training = self.ema_model.training

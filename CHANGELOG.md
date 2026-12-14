@@ -7,7 +7,10 @@
   model, from `RFDETRTrainable`'s `outputs` (or `ema_outputs`), with the meaning of
   `RFDETRSegmenter`'s `scores` (mask x confidence, max-pasted). It goes through RF-DETR's own
   `PostProcess`, pastes the row tiles of `eval_tile_rows` / `eval_row_starts` back at their
-  offsets and sizes the map from a `reference` image. `stream` picks `auto` / `regular` / `ema`
+  offsets and sizes the map from a `reference` image. With `native_transforms` and a `resolution`
+  that is not a multiple of the backbone block, it crops the padded part of the mask grid before
+  the resize; it raises when the query count or the mask grid does not fit `variant` and
+  `resolution`. `stream` picks `auto` / `regular` / `ema`
   (`ema` shows the regular outputs, with one warning, until the first EMA update);
   `threshold` and `class_filter` work as in the segmenter. It runs at val, test and inference only
   and has no link to the loss, so one pipeline can train the model and show its predictions, for
@@ -15,6 +18,10 @@
   output a viewer could show, and a second pipeline with `RFDETRSegmenter` had to load the run.
 
 ### Fixed
+- `RFDETRTrainable` runs its live model in eval mode outside TRAIN, as it already did for the EMA
+  model, and puts the model back in its mode afterwards. A loader that never calls `.eval()` (the
+  gRPC path of cuvis-ai-core that CuvisNEXT uses) left it in train mode at inference, where LW-DETR
+  adds its extra query groups and the sparse mask head, so `outputs` held 13 times the queries.
 - `CarlSegmenter` loads its CARL checkpoint with `torch.load(weights_only=True)`. It used
   `weights_only=False`, which runs any code pickled into the file. A checkpoint that holds more than
   tensors, containers and plain values now fails to load with `pickle.UnpicklingError`, which names

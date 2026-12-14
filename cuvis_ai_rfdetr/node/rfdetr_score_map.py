@@ -41,19 +41,25 @@ class RFDETRScoreMap(Node):
 
     Geometry: masks are resized to each model input's own frame size, which inverts a plain
     resize of that frame to the model resolution. This is what RF-DETR's val transform does
-    for its models (``square_resize_div_64``) and what the training node's own resize does,
-    so the map lines up for both ``native_transforms`` settings. With ``tile_rows`` and
+    for its models (``square_resize_div_64``) and what the training node's own resize does.
+    With ``native_transforms`` the training node pads the batch to a multiple of the
+    backbone's block (``patch_size * num_windows``); when ``resolution`` is not such a
+    multiple (seg medium at 640 pads to 648), the padded rows and columns of the mask grid
+    are cropped before the resize, so the map lines up for both settings. ``resolution``
+    must be the training node's; a mask grid that fits neither the padded nor the unpadded
+    size raises. With ``tile_rows`` and
     ``row_starts`` set to the training node's ``eval_tile_rows`` and ``eval_row_starts``,
     the outputs hold one row tile per entry (all tiles of frame 0, then frame 1, ...), and
     each tile's masks are pasted at its row offset; overlapping tiles keep the higher score.
     Mask grids that are not square mean the input was resized keeping its aspect ratio and
     padded, which this node cannot map back; it raises then.
 
-    The node sees only the outputs, not the training node's settings. It checks that the
-    number of model inputs matches frames x tiles, but it cannot tell whether ``row_starts``
-    or ``variant`` match the training node: other offsets paste tiles at the wrong rows, and
-    another variant changes ``num_select``, both without an error. Copy them from the
-    training node (``eval_row_starts``, ``variant``).
+    The node sees only the outputs, not the training node's settings. It checks the number
+    of model inputs against frames x tiles, the number of queries against the variant's
+    ``num_queries`` (a different count means another variant, or a model run in train mode
+    with its extra query groups) and the mask grid against ``resolution``. It cannot tell
+    whether ``row_starts`` match the training node: other offsets paste tiles at the wrong
+    rows without an error. Copy them from the training node (``eval_row_starts``).
 
     ``stream`` picks the weights: ``"auto"`` (default) the EMA outputs when the training node
     sends them, else the regular ones; ``"regular"`` the live model's ``outputs``; ``"ema"``
@@ -112,6 +118,7 @@ class RFDETRScoreMap(Node):
         stream: str = "auto",
         tile_rows: int | None = None,
         row_starts: list[int] | None = None,
+        resolution: int | None = None,
         **kwargs: Any,
     ) -> None:
         """Configure the map.
@@ -120,7 +127,7 @@ class RFDETRScoreMap(Node):
         ----------
         variant : str
             The training node's segmentation variant (``"nano"`` ... ``"2xlarge"``); it sets
-            ``num_select`` from RF-DETR's model config.
+            ``num_select``, ``num_queries`` and the block size from RF-DETR's model config.
         threshold : float
             Keep instances whose confidence is above this value, in ``[0, 1]``.
         class_filter : int, optional
@@ -132,6 +139,9 @@ class RFDETRScoreMap(Node):
             The training node's ``eval_tile_rows``; set together with ``row_starts``.
         row_starts : list of int, optional
             The training node's ``eval_row_starts``; a mismatch is not detected.
+        resolution : int, optional
+            The training node's ``resolution``; ``None`` takes the variant's default, as the
+            training node does.
         """
         variant_key = str(variant).lower()
         if variant_key not in _SEG_CLASS_NAMES:
@@ -157,6 +167,10 @@ class RFDETRScoreMap(Node):
                     "RFDETRScoreMap: tile_rows must be > 0 and row_starts a non-empty list of "
                     "row offsets >= 0."
                 )
+        if resolution is not None:
+            resolution = int(resolution)
+            if resolution <= 0:
+                raise ValueError(f"RFDETRScoreMap: resolution must be > 0, got {resolution}.")
 
         self.variant = variant_key
         self.threshold = threshold
@@ -164,6 +178,7 @@ class RFDETRScoreMap(Node):
         self.stream = stream
         self.tile_rows = tile_rows
         self.row_starts = row_starts
+        self.resolution = resolution
 
         super().__init__(
             **base_kwargs(kwargs, execution_stages=_DISPLAY_STAGES),
@@ -173,6 +188,7 @@ class RFDETRScoreMap(Node):
             stream=self.stream,
             tile_rows=self.tile_rows,
             row_starts=self.row_starts,
+            resolution=self.resolution,
             **kwargs,
         )
 
@@ -182,9 +198,13 @@ class RFDETRScoreMap(Node):
             raise ImportError(
                 "RFDETRScoreMap requires the 'rfdetr' package: pip install 'rfdetr>=1.8,<2'"
             ) from exc
-        config_cls = getattr(rfdetr_config, f"{_SEG_CLASS_NAMES[variant_key]}Config")
+        config = getattr(rfdetr_config, f"{_SEG_CLASS_NAMES[variant_key]}Config")()
         postprocess_cls = _postprocess_cls()
-        self.postprocess = postprocess_cls(num_select=int(config_cls().num_select))
+        self.postprocess = postprocess_cls(num_select=int(config.num_select))
+        self._num_queries = int(config.num_queries)
+        self._model_resolution = int(resolution if resolution is not None else config.resolution)
+        self._block = int(config.patch_size) * int(config.num_windows)
+        self._mask_ratio = int(getattr(config, "mask_downsample_ratio", 4))
         self._warned_missing_ema = False
         # RF-DETR 1.9 drops detections at or below a given threshold before it upsamples their
         # masks; the kept rows are the same, so pass it where the installed PostProcess takes it.
@@ -209,12 +229,27 @@ class RFDETRScoreMap(Node):
                 "RFDETRScoreMap: the outputs carry no pred_masks; it needs a segmentation model "
                 "(RFDETRTrainable with segmentation=True)."
             )
+        queries = int(raw["pred_logits"].shape[1])
+        if queries != self._num_queries:
+            raise ValueError(
+                f"RFDETRScoreMap: the outputs hold {queries} queries, the {self.variant} variant "
+                f"has {self._num_queries}; set variant to the training node's, and run the "
+                "model in eval mode (train mode adds extra query groups)."
+            )
+        if not torch.is_tensor(masks):
+            raise ValueError(
+                "RFDETRScoreMap: pred_masks is not a dense mask grid; RF-DETR's mask head runs "
+                "sparse in train mode, so run the model in eval mode."
+            )
         if masks.shape[-2] != masks.shape[-1]:
             raise ValueError(
                 f"RFDETRScoreMap: the mask grid {tuple(masks.shape[-2:])} is not square, so the "
                 "model input was resized keeping its aspect ratio and padded; the masks cannot "
                 "be mapped back to the frame."
             )
+        valid = self._valid_grid(int(masks.shape[-1]))
+        if valid != int(masks.shape[-1]):
+            raw = {**raw, "pred_masks": masks[..., :valid, :valid]}
 
         batch, height, width = (int(s) for s in reference.shape[:3])
         offsets = self.row_starts if self.tile_rows is not None else [0]
@@ -249,6 +284,20 @@ class RFDETRScoreMap(Node):
                     row_offset=offsets[tile],
                 )
         return {"scores": scores}
+
+    def _valid_grid(self, grid: int) -> int:
+        """Side of the mask grid that covers the image: the whole grid, or the unpadded part."""
+        resolution, ratio = self._model_resolution, self._mask_ratio
+        padded = -(-resolution // self._block) * self._block
+        if grid == resolution // ratio:
+            return grid
+        if grid == padded // ratio:
+            return round(resolution / ratio)
+        raise ValueError(
+            f"RFDETRScoreMap: a {grid} x {grid} mask grid does not fit resolution {resolution} "
+            f"(expected {resolution // ratio}, or {padded // ratio} when padded); set resolution "
+            "to the training node's."
+        )
 
     def _select_stream(self, outputs: dict, ema_outputs: dict | None) -> dict:
         if self.stream == "regular":
