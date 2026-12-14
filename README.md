@@ -361,7 +361,6 @@ capabilities:
   - class_name: cuvis_ai_rfdetr.node.rfdetr_trainable.RFDETRTrainable
   - class_name: cuvis_ai_rfdetr.node.rfdetr_loss.RFDETRCriterionLoss
   - class_name: cuvis_ai_rfdetr.node.rfdetr_map_metric.RFDETRMapMetric
-  - class_name: cuvis_ai_rfdetr.node.rfdetr_score_map.RFDETRScoreMap  # after v0.6.0
   - class_name: cuvis_ai_rfdetr.node.percentile_composite.PercentileComposite
   - class_name: cuvis_ai_rfdetr.node.scalar_minmax_bandslice.ScalarMinMaxBandSlice
   - class_name: cuvis_ai_rfdetr.node.sam_shell_gate.SamShellGate
@@ -369,6 +368,9 @@ capabilities:
 ```
 
 `package_name` lets cuvis.next's per-pipeline child env install the plugin.
+
+`RFDETRScoreMap` is not in v0.6.0; it is in the local-path `plugins.yaml` and ships with the
+next release.
 
 ## Example: tiled false-color pipeline (nodes only)
 
