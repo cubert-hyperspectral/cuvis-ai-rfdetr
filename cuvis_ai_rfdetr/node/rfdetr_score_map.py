@@ -37,7 +37,9 @@ class RFDETRScoreMap(Node):
     :class:`RFDETRSegmenter`'s ``scores``. The outputs go through RF-DETR's own
     ``PostProcess`` (top ``num_select`` of the variant's model config), as in
     ``model.predict`` and :class:`RFDETRMapMetric`; an instance is kept when its confidence
-    is above ``threshold`` and, with ``class_filter`` set, its class matches.
+    is above ``threshold`` and, with ``class_filter`` set, its class matches. On rfdetr 1.8,
+    PostProcess resizes all ``num_select`` masks of each tile before the threshold applies,
+    so memory grows with ``num_select`` and the tile size.
 
     Geometry: masks are resized to each model input's own frame size, which inverts a plain
     resize of that frame to the model resolution. This is what RF-DETR's val transform does
@@ -56,8 +58,10 @@ class RFDETRScoreMap(Node):
 
     The node sees only the outputs, not the training node's settings. It checks the number
     of model inputs against frames x tiles, the number of queries against the variant's
-    ``num_queries`` (a different count means another variant, or a model run in train mode
-    with its extra query groups) and the mask grid against ``resolution``. It cannot tell
+    ``num_queries`` (a different count means another variant, a model run in train mode
+    with its extra query groups, or a checkpoint that sets its own ``num_queries``) and the
+    mask grid against ``resolution``. ``num_select`` also comes from the variant's defaults,
+    so a checkpoint with another ``num_select`` keeps the default top-k without an error. It cannot tell
     whether ``row_starts`` match the training node: other offsets paste tiles at the wrong
     rows without an error. Copy them from the training node (``eval_row_starts``).
 
@@ -65,7 +69,8 @@ class RFDETRScoreMap(Node):
     sends them, else the regular ones; ``"regular"`` the live model's ``outputs``; ``"ema"``
     the weight average's ``ema_outputs``. The training node sends no EMA outputs before its
     first EMA update (Lightning's sanity validation before the first step, for example);
-    ``"ema"`` then falls back to ``outputs`` and logs one warning. Unlike
+    ``"ema"`` then falls back to ``outputs`` and logs one warning; ``"auto"`` logs one info
+    line when it first moves from the live to the EMA outputs. Unlike
     :class:`RFDETRSegmenter`'s ``checkpoint_stream``, ``"auto"`` does not read the stream an
     :class:`RFDETRMapMetric` recorded as best.
 
@@ -206,6 +211,9 @@ class RFDETRScoreMap(Node):
         self._block = int(config.patch_size) * int(config.num_windows)
         self._mask_ratio = int(getattr(config, "mask_downsample_ratio", 4))
         self._warned_missing_ema = False
+        # None, then "live" once "auto" showed the live outputs, then "switched" after the one
+        # info log when it moves to the EMA outputs.
+        self._auto_state: str | None = None
         # RF-DETR 1.9 drops detections at or below a given threshold before it upsamples their
         # masks; the kept rows are the same, so pass it where the installed PostProcess takes it.
         self._postprocess_kwargs: dict[str, Any] = (
@@ -234,7 +242,9 @@ class RFDETRScoreMap(Node):
             raise ValueError(
                 f"RFDETRScoreMap: the outputs hold {queries} queries, the {self.variant} variant "
                 f"has {self._num_queries}; set variant to the training node's, and run the "
-                "model in eval mode (train mode adds extra query groups)."
+                "model in eval mode (train mode adds extra query groups). A training node that "
+                "takes its model config from a checkpoint may also set another num_queries, "
+                "which this node does not support yet."
             )
         if not torch.is_tensor(masks):
             raise ValueError(
@@ -303,7 +313,15 @@ class RFDETRScoreMap(Node):
         if self.stream == "regular":
             return outputs
         if ema_outputs is not None:
+            if self._auto_state == "live":
+                logger.info(
+                    "RFDETRScoreMap: stream='auto' switches from the live outputs to the EMA "
+                    "outputs, now that the training node sends them; the map can jump here."
+                )
+                self._auto_state = "switched"
             return ema_outputs
+        if self.stream == "auto" and self._auto_state is None:
+            self._auto_state = "live"
         if self.stream == "ema" and not self._warned_missing_ema:
             logger.warning(
                 "RFDETRScoreMap: stream='ema' but no ema_outputs arrived (no EMA update yet, or "

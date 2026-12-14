@@ -80,7 +80,10 @@ def test_golden_tiled_max_paste_with_class_filter() -> None:
 
 
 def test_same_map_when_postprocess_takes_no_threshold() -> None:
-    """RF-DETR 1.8's PostProcess has no score_threshold; the node then filters on its own."""
+    """The node's own filter gives the same map when PostProcess gets no score_threshold.
+
+    This runs the installed PostProcess with the keyword dropped; it does not run RF-DETR 1.8.
+    """
     out, reference = _tiled_case()
     node = _node(class_filter=1, tile_rows=4, row_starts=[0, 3])
     expected = node(outputs=out, reference=reference)["scores"]
@@ -178,6 +181,37 @@ def test_ema_stream_without_ema_outputs_falls_back_and_warns_once() -> None:
         logger.remove(sink)
     assert len(messages) == 1
     assert "no ema_outputs" in messages[0]
+
+
+def test_auto_stream_logs_once_when_it_moves_to_ema() -> None:
+    regular, ema = _outputs(1), _outputs(1)
+    _instance(regular, 0, 0, 1, 0.6, slice(0, 1), slice(0, 1))
+    _instance(ema, 0, 0, 1, 0.8, slice(0, 1), slice(0, 1))
+    node = _node(stream="auto")
+    reference = torch.zeros(1, 4, 4, 3)
+    messages: list[str] = []
+    sink = logger.add(messages.append, level="INFO")
+    try:
+        node(outputs=regular, reference=reference)
+        assert messages == []
+        for _ in range(2):
+            scores = node(outputs=regular, ema_outputs=ema, reference=reference)["scores"]
+            assert scores[0, 0, 0, 0] == pytest.approx(_conf(0.8))
+    finally:
+        logger.remove(sink)
+    assert len(messages) == 1
+    assert "switches from the live outputs to the EMA outputs" in messages[0]
+
+
+def test_auto_stream_with_ema_from_the_start_logs_nothing() -> None:
+    node = _node(stream="auto")
+    messages: list[str] = []
+    sink = logger.add(messages.append, level="INFO")
+    try:
+        node(outputs=_outputs(1), ema_outputs=_outputs(1), reference=torch.zeros(1, 4, 4, 3))
+    finally:
+        logger.remove(sink)
+    assert messages == []
 
 
 @pytest.mark.parametrize(
@@ -311,6 +345,46 @@ def test_runs_at_val_test_inference_and_skips_train() -> None:
         scores = pipe.forward(batch=batch, stage=stage)[("score_map", "scores")]
         assert scores.shape == (1, 4, 4, 1)
         assert scores[0, 0, 0, 0] == pytest.approx(_conf(0.9))
+
+
+def _trainable_image_spec() -> PortSpec:
+    from cuvis_ai_rfdetr.node.rfdetr_trainable import RFDETRTrainable
+
+    return RFDETRTrainable.INPUT_SPECS["rgb_image"]
+
+
+class _ImageSource(Node):
+    """Passes the batch image on, with the spec of RFDETRTrainable's rgb_image input."""
+
+    _category = NodeCategory.TRANSFORM
+    _tags = frozenset({NodeTag.TORCH})
+    INPUT_SPECS = {"image": _trainable_image_spec()}
+    OUTPUT_SPECS = {"image": _trainable_image_spec()}
+
+    def forward(self, image: torch.Tensor, **_) -> dict:
+        return {"image": image}
+
+
+class _SpecTrainable(_FakeTrainable):
+    """Takes its image through RFDETRTrainable's own rgb_image spec."""
+
+    INPUT_SPECS = {"rgb_image": _trainable_image_spec()}
+
+
+def test_reference_takes_the_image_wired_to_the_trainable() -> None:
+    """The README wiring: one image feeds the training node's rgb_image and the reference."""
+    assert RFDETRScoreMap.INPUT_SPECS["reference"].dtype == _trainable_image_spec().dtype
+    pipe = CuvisPipeline("score_map_reference_wiring")
+    source = _ImageSource(name="source")
+    model, score_map = _SpecTrainable(name="model"), _node(name="score_map")
+    pipe.connect(source.outputs.image, model.inputs.rgb_image)
+    pipe.connect(source.outputs.image, score_map.inputs.reference)
+    pipe.connect(model.outputs.outputs, score_map.inputs.outputs)
+
+    out = pipe.forward(batch={"image": torch.zeros(1, 4, 4, 3)}, stage=ExecutionStage.VAL)
+    scores = out[("score_map", "scores")]
+    assert scores.shape == (1, 4, 4, 1)
+    assert scores[0, 0, 0, 0] == pytest.approx(_conf(0.9))
 
 
 # ---------------------------------------------------------------- training node mode
