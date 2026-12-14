@@ -9,6 +9,7 @@ import torch
 from cuvis_ai_core.node.node import Node
 from cuvis_ai_schemas.enums import ExecutionStage, NodeCategory, NodeTag
 from cuvis_ai_schemas.pipeline import PortSpec
+from loguru import logger
 from torch import Tensor
 
 from cuvis_ai_rfdetr._compat import base_kwargs
@@ -20,11 +21,9 @@ _STREAMS = ("auto", "regular", "ema")
 
 
 def _postprocess_cls() -> Any:
-    """RF-DETR's ``PostProcess`` (``rfdetr.models.postprocess`` since 1.9, ``lwdetr`` before)."""
-    try:
-        from rfdetr.models.postprocess import PostProcess
-    except ImportError:  # rfdetr 1.8
-        from rfdetr.models.lwdetr import PostProcess
+    """RF-DETR's ``PostProcess`` (``rfdetr.models.postprocess``, from 1.8.0 on)."""
+    from rfdetr.models.postprocess import PostProcess
+
     return PostProcess
 
 
@@ -50,11 +49,19 @@ class RFDETRScoreMap(Node):
     Mask grids that are not square mean the input was resized keeping its aspect ratio and
     padded, which this node cannot map back; it raises then.
 
-    ``stream`` picks the weights: ``"regular"`` the live model's ``outputs``, ``"ema"`` the
-    weight average's ``ema_outputs`` (an error when they are missing), ``"auto"`` (default)
-    the EMA outputs when the training node sends them, else the regular ones. Unlike
+    The node sees only the outputs, not the training node's settings. It checks that the
+    number of model inputs matches frames x tiles, but it cannot tell whether ``row_starts``
+    or ``variant`` match the training node: other offsets paste tiles at the wrong rows, and
+    another variant changes ``num_select``, both without an error. Copy them from the
+    training node (``eval_row_starts``, ``variant``).
+
+    ``stream`` picks the weights: ``"auto"`` (default) the EMA outputs when the training node
+    sends them, else the regular ones; ``"regular"`` the live model's ``outputs``; ``"ema"``
+    the weight average's ``ema_outputs``. The training node sends no EMA outputs before its
+    first EMA update (Lightning's sanity validation before the first step, for example);
+    ``"ema"`` then falls back to ``outputs`` and logs one warning. Unlike
     :class:`RFDETRSegmenter`'s ``checkpoint_stream``, ``"auto"`` does not read the stream an
-    :class:`RFDETRMapMetric` recorded as best; set the stream explicitly to follow it.
+    :class:`RFDETRMapMetric` recorded as best.
 
     Runs at VAL, TEST and INFERENCE (the training node sends tiled, full-frame outputs only
     there) and has no connection to the loss, so the training is unchanged. Display only: no
@@ -119,11 +126,12 @@ class RFDETRScoreMap(Node):
         class_filter : int, optional
             Keep only instances of this model class id; ``None`` keeps every class.
         stream : str
-            ``"auto"`` (EMA outputs when present), ``"regular"`` or ``"ema"``.
+            ``"auto"`` (EMA outputs when present), ``"regular"`` or ``"ema"`` (EMA outputs,
+            the regular ones with a warning while there are none).
         tile_rows : int, optional
             The training node's ``eval_tile_rows``; set together with ``row_starts``.
         row_starts : list of int, optional
-            The training node's ``eval_row_starts``.
+            The training node's ``eval_row_starts``; a mismatch is not detected.
         """
         variant_key = str(variant).lower()
         if variant_key not in _SEG_CLASS_NAMES:
@@ -177,6 +185,7 @@ class RFDETRScoreMap(Node):
         config_cls = getattr(rfdetr_config, f"{_SEG_CLASS_NAMES[variant_key]}Config")
         postprocess_cls = _postprocess_cls()
         self.postprocess = postprocess_cls(num_select=int(config_cls().num_select))
+        self._warned_missing_ema = False
         # RF-DETR 1.9 drops detections at or below a given threshold before it upsamples their
         # masks; the kept rows are the same, so pass it where the installed PostProcess takes it.
         self._postprocess_kwargs: dict[str, Any] = (
@@ -244,9 +253,12 @@ class RFDETRScoreMap(Node):
     def _select_stream(self, outputs: dict, ema_outputs: dict | None) -> dict:
         if self.stream == "regular":
             return outputs
-        if self.stream == "ema" and ema_outputs is None:
-            raise ValueError(
-                "RFDETRScoreMap: stream='ema' but no ema_outputs arrived (the training node "
-                "needs ema_decay and at least one EMA update)."
+        if ema_outputs is not None:
+            return ema_outputs
+        if self.stream == "ema" and not self._warned_missing_ema:
+            logger.warning(
+                "RFDETRScoreMap: stream='ema' but no ema_outputs arrived (no EMA update yet, or "
+                "the training node has no ema_decay); showing the regular outputs until they do."
             )
-        return ema_outputs if ema_outputs is not None else outputs
+            self._warned_missing_ema = True
+        return outputs

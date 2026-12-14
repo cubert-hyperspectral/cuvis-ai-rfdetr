@@ -11,6 +11,7 @@ import math
 
 import pytest
 import torch
+from loguru import logger
 
 pytest.importorskip("rfdetr")
 
@@ -125,9 +126,20 @@ def test_stream_choice(stream: str, with_ema: bool, expected_p: float) -> None:
     assert scores[0, 0, 0, 0] == pytest.approx(_conf(expected_p))
 
 
-def test_ema_stream_without_ema_outputs_raises() -> None:
-    with pytest.raises(ValueError, match="no ema_outputs"):
-        RFDETRScoreMap(stream="ema")(outputs=_outputs(1), reference=torch.zeros(1, 4, 4, 3))
+def test_ema_stream_without_ema_outputs_falls_back_and_warns_once() -> None:
+    regular = _outputs(1)
+    _instance(regular, 0, 0, 1, 0.6, slice(0, 1), slice(0, 1))
+    node = RFDETRScoreMap(stream="ema")
+    messages: list[str] = []
+    sink = logger.add(messages.append, level="WARNING")
+    try:
+        for _ in range(2):
+            scores = node(outputs=regular, reference=torch.zeros(1, 4, 4, 3))["scores"]
+            assert scores[0, 0, 0, 0] == pytest.approx(_conf(0.6))
+    finally:
+        logger.remove(sink)
+    assert len(messages) == 1
+    assert "no ema_outputs" in messages[0]
 
 
 @pytest.mark.parametrize(
@@ -214,6 +226,27 @@ class _FakeTrainable(Node):
         out = _outputs(rgb_image.shape[0])
         _instance(out, 0, 0, 1, 0.9, slice(0, 2), slice(0, 2))
         return {"outputs": out, "image": rgb_image}
+
+
+class _FakeTrainableBeforeEma(_FakeTrainable):
+    """Declares ema_outputs like RFDETRTrainable, but sends none (no EMA update yet)."""
+
+    OUTPUT_SPECS = {
+        **_FakeTrainable.OUTPUT_SPECS,
+        "ema_outputs": PortSpec(dtype=dict, shape=(), optional=True),
+    }
+
+
+def test_ema_stream_runs_at_val_before_the_first_ema_update() -> None:
+    pipe = CuvisPipeline("score_map_sanity_val")
+    model = _FakeTrainableBeforeEma(name="model")
+    score_map = RFDETRScoreMap(name="score_map", stream="ema")
+    pipe.connect(model.outputs.outputs, score_map.inputs.outputs)
+    pipe.connect(model.outputs.ema_outputs, score_map.inputs.ema_outputs)
+    pipe.connect(model.outputs.image, score_map.inputs.reference)
+
+    out = pipe.forward(batch={"rgb_image": torch.zeros(1, 4, 4, 3)}, stage=ExecutionStage.VAL)
+    assert out[("score_map", "scores")][0, 0, 0, 0] == pytest.approx(_conf(0.9))
 
 
 def test_runs_at_val_test_inference_and_skips_train() -> None:

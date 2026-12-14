@@ -7,7 +7,8 @@
   model, from `RFDETRTrainable`'s `outputs` (or `ema_outputs`), with the meaning of
   `RFDETRSegmenter`'s `scores` (mask x confidence, max-pasted). It goes through RF-DETR's own
   `PostProcess`, pastes the row tiles of `eval_tile_rows` / `eval_row_starts` back at their
-  offsets and sizes the map from a `reference` image. `stream` picks `auto` / `regular` / `ema`;
+  offsets and sizes the map from a `reference` image. `stream` picks `auto` / `regular` / `ema`
+  (`ema` shows the regular outputs, with one warning, until the first EMA update);
   `threshold` and `class_filter` work as in the segmenter. It runs at val, test and inference only
   and has no link to the loss, so one pipeline can train the model and show its predictions, for
   example in CuvisNEXT behind cuvis-ai-augment's `ScoreUncrop`. Before, a trained pipeline had no
