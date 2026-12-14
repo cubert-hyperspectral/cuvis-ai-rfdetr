@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+### Added
+- `RFDETRScoreMap` node: the `[B, H, W, 1]` score map of a training graph's RF-DETR segmentation
+  model, from `RFDETRTrainable`'s `outputs` (or `ema_outputs`), with the meaning of
+  `RFDETRSegmenter`'s `scores` (mask x confidence, max-pasted). It goes through RF-DETR's own
+  `PostProcess`, pastes the row tiles of `eval_tile_rows` / `eval_row_starts` back at their
+  offsets and sizes the map from a `reference` image. `stream` picks `auto` / `regular` / `ema`;
+  `threshold` and `class_filter` work as in the segmenter. It runs at val, test and inference only
+  and has no link to the loss, so one pipeline can train the model and show its predictions, for
+  example in CuvisNEXT behind cuvis-ai-augment's `ScoreUncrop`. Before, a trained pipeline had no
+  output a viewer could show, and a second pipeline with `RFDETRSegmenter` had to load the run.
+
 ### Fixed
 - `CarlSegmenter` loads its CARL checkpoint with `torch.load(weights_only=True)`. It used
   `weights_only=False`, which runs any code pickled into the file. A checkpoint that holds more than

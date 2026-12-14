@@ -227,6 +227,7 @@ def test_manifest_lists_all_nodes() -> None:
         "RFDETRTrainable",
         "RFDETRCriterionLoss",
         "RFDETRMapMetric",
+        "RFDETRScoreMap",
         "PercentileComposite",
         "ScalarMinMaxBandSlice",
         "CarlSegmenter",

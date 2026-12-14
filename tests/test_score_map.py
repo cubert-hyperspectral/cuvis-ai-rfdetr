@@ -1,0 +1,230 @@
+"""Tests for RFDETRScoreMap: hand-built RF-DETR output dicts, no model.
+
+Golden reference on tiled and untiled outputs, the stretch back from a square mask grid,
+stream choice, filters and errors, the port contract, and the stage behaviour inside a
+pipeline. Needs ``rfdetr`` (core tier) for its ``PostProcess``.
+"""
+
+from __future__ import annotations
+
+import math
+
+import pytest
+import torch
+
+pytest.importorskip("rfdetr")
+
+from cuvis_ai_core.node.node import Node  # noqa: E402
+from cuvis_ai_core.pipeline.pipeline import CuvisPipeline  # noqa: E402
+from cuvis_ai_schemas.enums import ExecutionStage, NodeCategory, NodeTag  # noqa: E402
+from cuvis_ai_schemas.pipeline import PortSpec  # noqa: E402
+
+from cuvis_ai_rfdetr.node.rfdetr_score_map import RFDETRScoreMap  # noqa: E402
+
+NEG = -10.0  # logit of a query/class pair that stays below every threshold
+
+
+def _logit(p: float) -> float:
+    return math.log(p / (1.0 - p))
+
+
+def _conf(p: float) -> float:
+    """The confidence PostProcess reports for a pair with logit ``_logit(p)``."""
+    return float(torch.sigmoid(torch.tensor(_logit(p))))
+
+
+def _outputs(n: int, queries: int = 3, classes: int = 3, grid: int = 4) -> dict[str, torch.Tensor]:
+    return {
+        "pred_logits": torch.full((n, queries, classes), NEG),
+        "pred_boxes": torch.full((n, queries, 4), 0.25),
+        "pred_masks": torch.full((n, queries, grid, grid), -1.0),
+    }
+
+
+def _instance(out: dict, entry: int, query: int, label: int, p: float, rows, cols) -> None:
+    out["pred_logits"][entry, query, label] = _logit(p)
+    out["pred_masks"][entry, query, rows, cols] = 1.0
+
+
+def _tiled_case() -> tuple[dict, torch.Tensor]:
+    """One 7 x 4 frame as two 4-row tiles at rows 0 and 3 (4 x 4 mask grid = tile size)."""
+    out = _outputs(2)
+    _instance(out, 0, 0, 1, 0.9, slice(1, 4), slice(1, 2))  # frame rows 1-3, col 1
+    _instance(out, 0, 2, 1, 0.4, slice(0, 1), slice(3, 4))  # below the threshold
+    _instance(out, 1, 0, 1, 0.6, slice(0, 2), slice(0, 2))  # frame rows 3-4, cols 0-1
+    _instance(out, 1, 1, 2, 0.8, slice(3, 4), slice(3, 4))  # class 2, frame row 6, col 3
+    return out, torch.zeros(1, 7, 4, 3)
+
+
+def test_golden_tiled_max_paste_with_class_filter() -> None:
+    out, reference = _tiled_case()
+    node = RFDETRScoreMap(threshold=0.5, class_filter=1, tile_rows=4, row_starts=[0, 3])
+    scores = node(outputs=out, reference=reference)["scores"][0, :, :, 0]
+
+    expected = torch.zeros(7, 4)
+    expected[1:4, 1] = _conf(0.9)
+    expected[3:5, 0:2] = torch.maximum(expected[3:5, 0:2], torch.tensor(_conf(0.6)))
+    assert torch.allclose(scores, expected, atol=1e-6)
+    assert scores[3, 1] == pytest.approx(_conf(0.9))  # overlap keeps the higher score
+
+
+def test_same_map_when_postprocess_takes_no_threshold() -> None:
+    """RF-DETR 1.8's PostProcess has no score_threshold; the node then filters on its own."""
+    out, reference = _tiled_case()
+    node = RFDETRScoreMap(class_filter=1, tile_rows=4, row_starts=[0, 3])
+    expected = node(outputs=out, reference=reference)["scores"]
+    node._postprocess_kwargs = {}
+    assert torch.equal(node(outputs=out, reference=reference)["scores"], expected)
+
+
+def test_without_class_filter_every_class_is_pasted() -> None:
+    out, reference = _tiled_case()
+    node = RFDETRScoreMap(tile_rows=4, row_starts=[0, 3])
+    scores = node(outputs=out, reference=reference)["scores"][0, :, :, 0]
+    assert scores[6, 3] == pytest.approx(_conf(0.8))
+    assert scores[0, 3] == 0.0  # 0.4 stays below the threshold
+
+
+def test_threshold_is_strict() -> None:
+    out, reference = _tiled_case()
+    node = RFDETRScoreMap(threshold=_conf(0.9), tile_rows=4, row_starts=[0, 3])
+    assert node(outputs=out, reference=reference)["scores"].max() == 0.0
+
+
+def test_masks_are_stretched_back_from_a_square_grid() -> None:
+    """An 8 x 4 frame resized to a square model input: the 4 x 4 grid maps back to 8 x 4."""
+    out = _outputs(1)
+    _instance(out, 0, 0, 1, 0.9, slice(None), slice(0, 2))
+    scores = RFDETRScoreMap()(outputs=out, reference=torch.zeros(1, 8, 4, 3))["scores"]
+
+    expected = torch.zeros(1, 8, 4, 1)
+    expected[0, :, 0:2, 0] = _conf(0.9)
+    assert torch.allclose(scores, expected, atol=1e-6)
+
+
+def test_frames_of_a_batch_stay_apart() -> None:
+    out = _outputs(2)
+    _instance(out, 1, 0, 1, 0.7, slice(0, 1), slice(0, 1))
+    scores = RFDETRScoreMap()(outputs=out, reference=torch.zeros(2, 4, 4, 3))["scores"]
+    assert scores[0].max() == 0.0
+    assert scores[1, 0, 0, 0] == pytest.approx(_conf(0.7))
+
+
+@pytest.mark.parametrize(
+    ("stream", "with_ema", "expected_p"),
+    [("auto", True, 0.8), ("auto", False, 0.6), ("regular", True, 0.6), ("ema", True, 0.8)],
+)
+def test_stream_choice(stream: str, with_ema: bool, expected_p: float) -> None:
+    regular, ema = _outputs(1), _outputs(1)
+    _instance(regular, 0, 0, 1, 0.6, slice(0, 1), slice(0, 1))
+    _instance(ema, 0, 0, 1, 0.8, slice(0, 1), slice(0, 1))
+    node = RFDETRScoreMap(stream=stream)
+    scores = node(
+        outputs=regular, ema_outputs=ema if with_ema else None, reference=torch.zeros(1, 4, 4, 3)
+    )["scores"]
+    assert scores[0, 0, 0, 0] == pytest.approx(_conf(expected_p))
+
+
+def test_ema_stream_without_ema_outputs_raises() -> None:
+    with pytest.raises(ValueError, match="no ema_outputs"):
+        RFDETRScoreMap(stream="ema")(outputs=_outputs(1), reference=torch.zeros(1, 4, 4, 3))
+
+
+@pytest.mark.parametrize(
+    ("node_kwargs", "out", "reference", "match"),
+    [
+        ({}, _outputs(3), torch.zeros(1, 4, 4, 3), "expected 1 frames x 1 tiles"),
+        (
+            {"tile_rows": 4, "row_starts": [0, 3]},
+            _outputs(2),
+            torch.zeros(1, 6, 4, 3),
+            "do not fit",
+        ),
+        (
+            {},
+            {"pred_logits": torch.zeros(1, 3, 3), "pred_boxes": torch.zeros(1, 3, 4)},
+            torch.zeros(1, 4, 4, 3),
+            "no pred_masks",
+        ),
+        (
+            {},
+            {**_outputs(1), "pred_masks": torch.zeros(1, 3, 4, 6)},
+            torch.zeros(1, 4, 6, 3),
+            "not square",
+        ),
+    ],
+)
+def test_forward_errors(node_kwargs: dict, out: dict, reference: torch.Tensor, match: str) -> None:
+    with pytest.raises(ValueError, match=match):
+        RFDETRScoreMap(**node_kwargs)(outputs=out, reference=reference)
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "match"),
+    [
+        ({"variant": "tiny"}, "variant"),
+        ({"threshold": 1.5}, "threshold"),
+        ({"stream": "best"}, "stream"),
+        ({"tile_rows": 405}, "both"),
+        ({"tile_rows": 0, "row_starts": [0]}, "tile_rows must be"),
+        ({"tile_rows": 4, "row_starts": []}, "tile_rows must be"),
+    ],
+)
+def test_constructor_rejects_bad_arguments(kwargs: dict, match: str) -> None:
+    with pytest.raises(ValueError, match=match):
+        RFDETRScoreMap(**kwargs)
+
+
+def test_port_contract_and_hparams() -> None:
+    node = RFDETRScoreMap(variant="Medium", class_filter=1, tile_rows=4, row_starts=[0, 3])
+    out, reference = _tiled_case()
+    scores = node(outputs=out, reference=reference)["scores"]
+    spec = RFDETRScoreMap.OUTPUT_SPECS["scores"]
+    assert scores.dtype == spec.dtype
+    assert scores.shape == (1, 7, 4, 1)
+    assert not scores.requires_grad
+    assert RFDETRScoreMap.INPUT_SPECS["ema_outputs"].optional
+    assert node.hparams["variant"] == "medium"
+    assert node.hparams["row_starts"] == [0, 3]
+    assert node.postprocess.num_select == 200  # RF-DETR-Seg medium's model config
+
+
+def test_stages_and_not_exportable() -> None:
+    assert RFDETRScoreMap.EXECUTION_STAGES == {
+        ExecutionStage.VAL,
+        ExecutionStage.TEST,
+        ExecutionStage.INFERENCE,
+    }
+    assert NodeTag.ONNX not in RFDETRScoreMap._tags  # PostProcess selects by value
+
+
+# ---------------------------------------------------------------- stage integration
+class _FakeTrainable(Node):
+    """Stands in for RFDETRTrainable: the batch image in, a fixed raw outputs dict out."""
+
+    _category = NodeCategory.MODEL
+    _tags = frozenset({NodeTag.SEGMENTATION})
+    INPUT_SPECS = {"rgb_image": PortSpec(dtype=torch.float32, shape=(-1, -1, -1, -1))}
+    OUTPUT_SPECS = {
+        "outputs": PortSpec(dtype=dict, shape=()),
+        "image": PortSpec(dtype=torch.float32, shape=(-1, -1, -1, -1)),
+    }
+
+    def forward(self, rgb_image: torch.Tensor, **_) -> dict:
+        out = _outputs(rgb_image.shape[0])
+        _instance(out, 0, 0, 1, 0.9, slice(0, 2), slice(0, 2))
+        return {"outputs": out, "image": rgb_image}
+
+
+def test_runs_at_val_test_inference_and_skips_train() -> None:
+    pipe = CuvisPipeline("score_map_stages")
+    model, score_map = _FakeTrainable(name="model"), RFDETRScoreMap(name="score_map")
+    pipe.connect(model.outputs.outputs, score_map.inputs.outputs)
+    pipe.connect(model.outputs.image, score_map.inputs.reference)
+    batch = {"rgb_image": torch.zeros(1, 4, 4, 3)}
+
+    assert ("score_map", "scores") not in pipe.forward(batch=batch, stage=ExecutionStage.TRAIN)
+    for stage in (ExecutionStage.VAL, ExecutionStage.TEST, ExecutionStage.INFERENCE):
+        scores = pipe.forward(batch=batch, stage=stage)[("score_map", "scores")]
+        assert scores.shape == (1, 4, 4, 1)
+        assert scores[0, 0, 0, 0] == pytest.approx(_conf(0.9))

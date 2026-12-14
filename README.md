@@ -8,7 +8,8 @@ and false-color renderings of hyperspectral data.
 Nodes:
 
 - inference wrappers `RFDETRDetector`, `RFDETRSegmenter`;
-- an in-graph training pair `RFDETRTrainable` + `RFDETRCriterionLoss`;
+- an in-graph training pair `RFDETRTrainable` + `RFDETRCriterionLoss`, with the
+  val mAP `RFDETRMapMetric` and the score map `RFDETRScoreMap`;
 - false-colour input builders `PercentileComposite`, `ScalarMinMaxBandSlice`;
 - the spectral shell gate `SamShellGate`;
 - `CarlSegmenter` (CARL 61-band hyperspectral segmenter, optional).
@@ -233,6 +234,7 @@ RF-DETR's trainer does. All are off by default.
 | best checkpoint by mAP over live and EMA weights | `RFDETRMapMetric` as a metric node, checkpoint `monitor: MapMetric/best_mAP_50_95`, `mode: max`; single-process validation, each DDP rank reports its own shard's mAP (no cross-rank merge) |
 | gradient clipping, accumulation, mixed precision | the trainrun's `gradient_clip_val` (0.1), `accumulate_grad_batches`, `precision` |
 | prediction from the saved run | `RFDETRSegmenter(checkpoint_loader="pipeline", checkpoint_path=<run>/saved/trainrun_pipeline.pt)`; takes the settings from the run's yaml and the weights the metric recorded as best |
+| prediction from the training graph itself | `RFDETRScoreMap` on the training node's `outputs` and `ema_outputs`, with the node's input image as `reference` and `tile_rows` / `row_starts` set to `eval_tile_rows` / `eval_row_starts`; a `[B, H, W, 1]` map like `RFDETRSegmenter`'s `scores`, at val, test and inference only, so the same pipeline trains and predicts |
 
 `rfdetr_adamw` is registered in cuvis-ai-core's optimizer registry when the
 training node's module is imported. It is a bridge until core lets a node
@@ -269,7 +271,14 @@ The same options in a training graph (segmentation medium, two classes):
 - name: MapMetric
   class_name: cuvis_ai_rfdetr.node.rfdetr_map_metric.RFDETRMapMetric
   hparams: {variant: medium, segmentation: true, resolution: 624, class_names: [fo-background, fo]}
+- name: ScoreMap
+  class_name: cuvis_ai_rfdetr.node.rfdetr_score_map.RFDETRScoreMap
+  hparams: {variant: medium, class_filter: 1, tile_rows: 405, row_starts: [0, 291, 582]}
 ```
+
+`ScoreMap` takes `RFDETR.outputs.outputs`, `RFDETR.outputs.ema_outputs` and the image wired to
+`RFDETR.inputs.rgb_image` (as `reference`). If the graph crops its input, cuvis-ai-augment's
+`ScoreUncrop` places the map back into the full frame, which is the output CuvisNEXT shows.
 
 ## More input builders: `ScalarMinMaxBandSlice`
 
@@ -352,6 +361,7 @@ capabilities:
   - class_name: cuvis_ai_rfdetr.node.rfdetr_trainable.RFDETRTrainable
   - class_name: cuvis_ai_rfdetr.node.rfdetr_loss.RFDETRCriterionLoss
   - class_name: cuvis_ai_rfdetr.node.rfdetr_map_metric.RFDETRMapMetric
+  - class_name: cuvis_ai_rfdetr.node.rfdetr_score_map.RFDETRScoreMap  # after v0.6.0
   - class_name: cuvis_ai_rfdetr.node.percentile_composite.PercentileComposite
   - class_name: cuvis_ai_rfdetr.node.scalar_minmax_bandslice.ScalarMinMaxBandSlice
   - class_name: cuvis_ai_rfdetr.node.sam_shell_gate.SamShellGate

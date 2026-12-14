@@ -1,0 +1,252 @@
+"""Score map of a training graph's RF-DETR segmentation outputs, for display and evaluation."""
+
+from __future__ import annotations
+
+import inspect
+from typing import Any
+
+import torch
+from cuvis_ai_core.node.node import Node
+from cuvis_ai_schemas.enums import ExecutionStage, NodeCategory, NodeTag
+from cuvis_ai_schemas.pipeline import PortSpec
+from torch import Tensor
+
+from cuvis_ai_rfdetr._compat import base_kwargs
+from cuvis_ai_rfdetr.functional import max_paste_masks
+from cuvis_ai_rfdetr.node.rfdetr_trainable import _SEG_CLASS_NAMES
+
+_DISPLAY_STAGES = {ExecutionStage.VAL, ExecutionStage.TEST, ExecutionStage.INFERENCE}
+_STREAMS = ("auto", "regular", "ema")
+
+
+def _postprocess_cls() -> Any:
+    """RF-DETR's ``PostProcess`` (``rfdetr.models.postprocess`` since 1.9, ``lwdetr`` before)."""
+    try:
+        from rfdetr.models.postprocess import PostProcess
+    except ImportError:  # rfdetr 1.8
+        from rfdetr.models.lwdetr import PostProcess
+    return PostProcess
+
+
+class RFDETRScoreMap(Node):
+    """Score map ``[B, H, W, 1]`` from the raw outputs of :class:`RFDETRTrainable`.
+
+    Lets a training graph show what its RF-DETR segmentation model finds, with the weights it
+    is training: wire the training node's ``outputs`` (and ``ema_outputs``) here, and the
+    training node's input image as ``reference``. Each kept instance's mask times its
+    confidence is max-pasted into a map of the reference's height and width, the meaning of
+    :class:`RFDETRSegmenter`'s ``scores``. The outputs go through RF-DETR's own
+    ``PostProcess`` (top ``num_select`` of the variant's model config), as in
+    ``model.predict`` and :class:`RFDETRMapMetric`; an instance is kept when its confidence
+    is above ``threshold`` and, with ``class_filter`` set, its class matches.
+
+    Geometry: masks are resized to each model input's own frame size, which inverts a plain
+    resize of that frame to the model resolution. This is what RF-DETR's val transform does
+    for its models (``square_resize_div_64``) and what the training node's own resize does,
+    so the map lines up for both ``native_transforms`` settings. With ``tile_rows`` and
+    ``row_starts`` set to the training node's ``eval_tile_rows`` and ``eval_row_starts``,
+    the outputs hold one row tile per entry (all tiles of frame 0, then frame 1, ...), and
+    each tile's masks are pasted at its row offset; overlapping tiles keep the higher score.
+    Mask grids that are not square mean the input was resized keeping its aspect ratio and
+    padded, which this node cannot map back; it raises then.
+
+    ``stream`` picks the weights: ``"regular"`` the live model's ``outputs``, ``"ema"`` the
+    weight average's ``ema_outputs`` (an error when they are missing), ``"auto"`` (default)
+    the EMA outputs when the training node sends them, else the regular ones. Unlike
+    :class:`RFDETRSegmenter`'s ``checkpoint_stream``, ``"auto"`` does not read the stream an
+    :class:`RFDETRMapMetric` recorded as best; set the stream explicitly to follow it.
+
+    Runs at VAL, TEST and INFERENCE (the training node sends tiled, full-frame outputs only
+    there) and has no connection to the loss, so the training is unchanged. Display only: no
+    gradient, and not exportable (``PostProcess`` selects detections by value).
+    """
+
+    _category = NodeCategory.TRANSFORM
+    _tags = frozenset(
+        {NodeTag.SEGMENTATION, NodeTag.POSTPROCESSING, NodeTag.ANOMALY, NodeTag.TORCH}
+    )
+    # Declared on the class (cuvis-ai-core >= 0.15); older cores take it via base_kwargs.
+    EXECUTION_STAGES = frozenset(_DISPLAY_STAGES)
+
+    INPUT_SPECS = {
+        "outputs": PortSpec(
+            dtype=dict,
+            shape=(),
+            description="Raw RF-DETR outputs of the live weights (RFDETRTrainable.outputs), "
+            "with pred_masks.",
+        ),
+        "ema_outputs": PortSpec(
+            dtype=dict,
+            shape=(),
+            optional=True,
+            description="Raw RF-DETR outputs of the EMA weights (RFDETRTrainable.ema_outputs).",
+        ),
+        "reference": PortSpec(
+            dtype=torch.float32,
+            shape=(-1, -1, -1, -1),
+            description="The training node's input image [B, H, W, C]; only its batch size, "
+            "height and width are read.",
+        ),
+    }
+    OUTPUT_SPECS = {
+        "scores": PortSpec(
+            dtype=torch.float32,
+            shape=(-1, -1, -1, 1),
+            description="Per-pixel instance-mask score map [B, H, W, 1]: "
+            "max(mask_i * confidence_i) over kept instances, background 0.",
+        ),
+    }
+
+    def __init__(
+        self,
+        variant: str = "medium",
+        threshold: float = 0.5,
+        class_filter: int | None = None,
+        stream: str = "auto",
+        tile_rows: int | None = None,
+        row_starts: list[int] | None = None,
+        **kwargs: Any,
+    ) -> None:
+        """Configure the map.
+
+        Parameters
+        ----------
+        variant : str
+            The training node's segmentation variant (``"nano"`` ... ``"2xlarge"``); it sets
+            ``num_select`` from RF-DETR's model config.
+        threshold : float
+            Keep instances whose confidence is above this value, in ``[0, 1]``.
+        class_filter : int, optional
+            Keep only instances of this model class id; ``None`` keeps every class.
+        stream : str
+            ``"auto"`` (EMA outputs when present), ``"regular"`` or ``"ema"``.
+        tile_rows : int, optional
+            The training node's ``eval_tile_rows``; set together with ``row_starts``.
+        row_starts : list of int, optional
+            The training node's ``eval_row_starts``.
+        """
+        variant_key = str(variant).lower()
+        if variant_key not in _SEG_CLASS_NAMES:
+            raise ValueError(
+                f"RFDETRScoreMap: variant must be one of {sorted(_SEG_CLASS_NAMES)}, "
+                f"got {variant!r}."
+            )
+        threshold = float(threshold)
+        if not 0.0 <= threshold <= 1.0:
+            raise ValueError(f"RFDETRScoreMap: threshold must be within [0, 1], got {threshold}.")
+        if class_filter is not None:
+            class_filter = int(class_filter)
+        stream = str(stream).lower()
+        if stream not in _STREAMS:
+            raise ValueError(f"RFDETRScoreMap: stream must be one of {_STREAMS}, got {stream!r}.")
+        if (tile_rows is None) != (row_starts is None):
+            raise ValueError("RFDETRScoreMap: set both tile_rows and row_starts, or neither.")
+        if tile_rows is not None:
+            tile_rows = int(tile_rows)
+            row_starts = [int(s) for s in row_starts]
+            if tile_rows <= 0 or not row_starts or min(row_starts) < 0:
+                raise ValueError(
+                    "RFDETRScoreMap: tile_rows must be > 0 and row_starts a non-empty list of "
+                    "row offsets >= 0."
+                )
+
+        self.variant = variant_key
+        self.threshold = threshold
+        self.class_filter = class_filter
+        self.stream = stream
+        self.tile_rows = tile_rows
+        self.row_starts = row_starts
+
+        super().__init__(
+            **base_kwargs(kwargs, execution_stages=_DISPLAY_STAGES),
+            variant=self.variant,
+            threshold=self.threshold,
+            class_filter=self.class_filter,
+            stream=self.stream,
+            tile_rows=self.tile_rows,
+            row_starts=self.row_starts,
+            **kwargs,
+        )
+
+        try:
+            import rfdetr.config as rfdetr_config
+        except ImportError as exc:  # pragma: no cover - environment-dependent
+            raise ImportError(
+                "RFDETRScoreMap requires the 'rfdetr' package: pip install 'rfdetr>=1.8,<2'"
+            ) from exc
+        config_cls = getattr(rfdetr_config, f"{_SEG_CLASS_NAMES[variant_key]}Config")
+        postprocess_cls = _postprocess_cls()
+        self.postprocess = postprocess_cls(num_select=int(config_cls().num_select))
+        # RF-DETR 1.9 drops detections at or below a given threshold before it upsamples their
+        # masks; the kept rows are the same, so pass it where the installed PostProcess takes it.
+        self._postprocess_kwargs: dict[str, Any] = (
+            {"score_threshold": self.threshold}
+            if "score_threshold" in inspect.signature(postprocess_cls.forward).parameters
+            else {}
+        )
+
+    def forward(
+        self,
+        outputs: dict,
+        reference: Tensor,
+        ema_outputs: dict | None = None,
+        **_: Any,
+    ) -> dict[str, Tensor]:
+        """Max-paste the kept instances' mask x confidence into a ``[B, H, W, 1]`` map."""
+        raw = self._select_stream(outputs, ema_outputs)
+        masks = raw.get("pred_masks")
+        if masks is None:
+            raise ValueError(
+                "RFDETRScoreMap: the outputs carry no pred_masks; it needs a segmentation model "
+                "(RFDETRTrainable with segmentation=True)."
+            )
+        if masks.shape[-2] != masks.shape[-1]:
+            raise ValueError(
+                f"RFDETRScoreMap: the mask grid {tuple(masks.shape[-2:])} is not square, so the "
+                "model input was resized keeping its aspect ratio and padded; the masks cannot "
+                "be mapped back to the frame."
+            )
+
+        batch, height, width = (int(s) for s in reference.shape[:3])
+        offsets = self.row_starts if self.tile_rows is not None else [0]
+        tile_height = self.tile_rows if self.tile_rows is not None else height
+        if max(offsets) + tile_height > height:
+            raise ValueError(
+                f"RFDETRScoreMap: tiles of {tile_height} rows at {offsets} do not fit a frame of "
+                f"{height} rows."
+            )
+        if int(masks.shape[0]) != batch * len(offsets):
+            raise ValueError(
+                f"RFDETRScoreMap: the outputs hold {int(masks.shape[0])} model inputs, expected "
+                f"{batch} frames x {len(offsets)} tiles; set tile_rows / row_starts to the "
+                "training node's eval_tile_rows / eval_row_starts."
+            )
+
+        sizes = torch.tensor([[tile_height, width]] * int(masks.shape[0]), device=masks.device)
+        scores = torch.zeros(
+            (batch, height, width, 1), dtype=torch.float32, device=reference.device
+        )
+        with torch.no_grad():
+            results = self.postprocess(raw, sizes, **self._postprocess_kwargs)
+            for index, result in enumerate(results):
+                keep = result["scores"] > self.threshold
+                if self.class_filter is not None:
+                    keep = keep & (result["labels"] == self.class_filter)
+                frame, tile = divmod(index, len(offsets))
+                max_paste_masks(
+                    scores[frame, :, :, 0],
+                    result["masks"][keep].squeeze(1),
+                    result["scores"][keep],
+                    row_offset=offsets[tile],
+                )
+        return {"scores": scores}
+
+    def _select_stream(self, outputs: dict, ema_outputs: dict | None) -> dict:
+        if self.stream == "regular":
+            return outputs
+        if self.stream == "ema" and ema_outputs is None:
+            raise ValueError(
+                "RFDETRScoreMap: stream='ema' but no ema_outputs arrived (the training node "
+                "needs ema_decay and at least one EMA update)."
+            )
+        return ema_outputs if ema_outputs is not None else outputs
