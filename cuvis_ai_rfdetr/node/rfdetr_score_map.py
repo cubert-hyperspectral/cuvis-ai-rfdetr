@@ -20,13 +20,6 @@ _DISPLAY_STAGES = {ExecutionStage.VAL, ExecutionStage.TEST, ExecutionStage.INFER
 _STREAMS = ("auto", "regular", "ema")
 
 
-def _postprocess_cls() -> Any:
-    """RF-DETR's ``PostProcess`` (``rfdetr.models.postprocess``, from 1.8.0 on)."""
-    from rfdetr.models.postprocess import PostProcess
-
-    return PostProcess
-
-
 class RFDETRScoreMap(Node):
     """Score map ``[B, H, W, 1]`` from the raw outputs of :class:`RFDETRTrainable`.
 
@@ -201,12 +194,13 @@ class RFDETRScoreMap(Node):
 
         try:
             import rfdetr.config as rfdetr_config
+            from rfdetr.models.postprocess import PostProcess
         except ImportError as exc:  # pragma: no cover - environment-dependent
             raise ImportError(
                 "RFDETRScoreMap requires the 'rfdetr' package: pip install 'rfdetr>=1.8,<2'"
             ) from exc
         config = getattr(rfdetr_config, f"{_SEG_CLASS_NAMES[variant_key]}Config")()
-        postprocess_cls = _postprocess_cls()
+        postprocess_cls = PostProcess
         self.postprocess = postprocess_cls(num_select=int(config.num_select))
         self._num_queries = int(config.num_queries)
         self._model_resolution = int(resolution if resolution is not None else config.resolution)
