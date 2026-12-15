@@ -1,4 +1,4 @@
-"""cuvis.ai plugin exposing the official Roboflow RF-DETR (Apache-2.0 tier) as
+"""CUVIS.AI plugin exposing the official Roboflow RF-DETR (Apache-2.0 tier) as
 inference nodes (detection + segmentation) and a trainable node + criterion
 loss for in-pipeline training."""
 

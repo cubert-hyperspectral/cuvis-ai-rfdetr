@@ -46,6 +46,10 @@
   0.2.0 to 0.6.0 also carried the `.gitignore` that `uv build` writes into `dist/`; GitHub lists it
   as `default.gitignore`.
 
+### Changed
+- The README, the docstrings and the package description write the product names as CUVIS.NEXT and
+  CUVIS.AI.
+
 ## [0.6.0] - 2026-11-30
 
 ### Added

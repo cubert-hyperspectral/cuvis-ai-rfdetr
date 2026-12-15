@@ -195,7 +195,7 @@ class RFDETRSegmenter(Node):
           set) is forwarded as an explicit override, and ``variant`` must
           match the class resolved from the checkpoint.
         - ``"pipeline"``: ``checkpoint_path`` is a pipeline weights file saved by
-          a cuvis-ai training run (e.g. CuvisNEXT's
+          a cuvis-ai training run (in CUVIS.NEXT
           ``<run>/saved/trainrun_pipeline.pt``, with its ``.yaml`` beside it).
           The network settings (variant, segmentation, resolution, class list)
           come from the hparams of the :class:`RFDETRTrainable` node named
