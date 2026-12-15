@@ -134,11 +134,20 @@ def test_native_recipe_fit_save_and_pipeline_load(tmp_path) -> None:
         metric_nodes=[metric],
         training_config=config,
     )
+    ema_counts: list[int] = []
+    update_ema = trainable.update_ema
+
+    def recording_update_ema() -> None:
+        update_ema()
+        ema_counts.append(int(trainable._ema_count))
+
+    trainable.update_ema = recording_update_ema
     trainer.fit()
 
     # 2 epochs x 2 batches, accumulation 2: one optimizer step per epoch (2 updates)
     # plus RF-DETR's epoch-end update of epoch 0 (applied at the start of epoch 1).
-    assert int(trainable._ema_count) == 3
+    # Counted during the fit: afterwards the trainer holds the best epoch's state again.
+    assert ema_counts == [1, 2, 3]
     logged = trainer.trainer.callback_metrics
     assert {"MapMetric/segm_mAP_50_95", "MapMetric/ema_segm_mAP_50_95"} <= set(logged)
     best = float(logged["MapMetric/best_mAP_50_95"])
