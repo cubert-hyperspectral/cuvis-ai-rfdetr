@@ -36,7 +36,7 @@ class RFDETRDetector(Node):
     """Single-frame object detection using the official Roboflow RF-DETR.
 
     Wraps the Apache-2.0 tier of RF-DETR (nano / small / medium / large) as a
-    cuvis.ai inference node, e.g. for foreign-object or anomaly screening on
+    CUVIS.AI inference node, e.g. for foreign-object or anomaly screening on
     RGB / false-color renderings of hyperspectral cubes.
 
     The ``rfdetr`` package is imported lazily on the first ``forward`` call:

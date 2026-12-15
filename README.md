@@ -1,7 +1,7 @@
 # cuvis-ai-rfdetr
 
 [RF-DETR](https://github.com/roboflow/rf-detr) — Roboflow's real-time detection
-transformer — wrapped as a [cuvis.ai](https://github.com/cubert-hyperspectral)
+transformer — wrapped as a [CUVIS.AI](https://github.com/cubert-hyperspectral)
 plugin for object / foreign-object detection and instance segmentation on RGB
 and false-color renderings of hyperspectral data.
 
@@ -30,7 +30,7 @@ this package. See `NOTICE` for attribution.
 ## Install
 
 ```bash
-pip install "cuvis-ai-rfdetr @ git+https://github.com/cubert-hyperspectral/cuvis-ai-rfdetr.git@v0.6.0"
+pip install "cuvis-ai-rfdetr @ git+https://github.com/cubert-hyperspectral/cuvis-ai-rfdetr.git@v0.7.0"
 ```
 
 Dependencies pull in the RF-DETR **core (inference) tier** only. The `rfdetr`
@@ -148,7 +148,7 @@ where the fingerprint is the first 16 hex digits of the checkpoint's MD5, so
 retrained weights saved under the same name get their own engines. When
 that folder is not writable, the engine goes to the cuvis-ai model cache:
 `<model cache>/trt_engines/rfdetr/<fingerprint>/`, where the model
-cache is `$CUVIS_MODEL_CACHE_DIR` (set by the CuvisNEXT runtime) or
+cache is `$CUVIS_MODEL_CACHE_DIR` (set by the CUVIS.NEXT runtime) or
 `~/.cuvis_runs/model_cache`. The lookup tries the fingerprint folder, then
 the 0.5.1 location directly in `<checkpoint_path>.trt/` (or `engine_dir`),
 then the model cache (the fingerprint folder and the flat one). Each engine has a `.json` build record next to it.
@@ -219,7 +219,7 @@ Requires the `[train]` extra.
 into DETR label `c - 1` (e.g. COCO categories 1/2/3 → model classes 0/1/2);
 the default keeps the single-class behaviour (all foreground = label 0).
 
-### Training like RF-DETR's own trainer (trainrun YAML, CuvisNEXT)
+### Training like RF-DETR's own trainer (trainrun YAML, CUVIS.NEXT)
 
 These options make a pipeline training run feed and update the model the way
 RF-DETR's trainer does. All are off by default.
@@ -247,7 +247,7 @@ the trainer in Python, pass `cuvis_ai_rfdetr.training.EmaFinalEpochFlush()` in
 its callbacks to apply it at the real epoch boundary, as RF-DETR's own trainer
 does. A trainrun YAML cannot add callbacks of its own (its `callbacks:` block
 takes checkpoint, early stopping and learning-rate monitor settings only), so a
-run from `restore-trainrun` or CuvisNEXT still ends one averaging step short
+run from `restore-trainrun` or CUVIS.NEXT still ends one averaging step short
 until cuvis-ai-core takes the weight average from the training config.
 
 The same options in a training graph (segmentation medium, two classes):
@@ -353,11 +353,12 @@ nodes. Released consumers should pin the git source instead (the nodes after
 ```yaml
 name: rfdetr
 repo: "https://github.com/cubert-hyperspectral/cuvis-ai-rfdetr.git"
-tag: "v0.6.0"
+tag: "v0.7.0"
 package_name: cuvis-ai-rfdetr
 capabilities:
   - class_name: cuvis_ai_rfdetr.node.rfdetr_detector.RFDETRDetector
   - class_name: cuvis_ai_rfdetr.node.rfdetr_segmenter.RFDETRSegmenter
+  - class_name: cuvis_ai_rfdetr.node.rfdetr_score_map.RFDETRScoreMap
   - class_name: cuvis_ai_rfdetr.node.percentile_composite.PercentileComposite
   - class_name: cuvis_ai_rfdetr.node.scalar_minmax_bandslice.ScalarMinMaxBandSlice
   - class_name: cuvis_ai_rfdetr.node.sam_shell_gate.SamShellGate
@@ -371,7 +372,7 @@ training pipeline lists both, `plugins: [rfdetr, rfdetr_train]`:
 ```yaml
 name: rfdetr_train
 repo: "https://github.com/cubert-hyperspectral/cuvis-ai-rfdetr.git"
-tag: "v0.6.0"
+tag: "v0.7.0"
 package_name: cuvis-ai-rfdetr
 extras: [train, augment]
 capabilities:
@@ -381,9 +382,7 @@ capabilities:
 ```
 
 `package_name` lets the per-pipeline child env of CUVIS.NEXT install the plugin.
-
-`RFDETRScoreMap` is not in v0.6.0; it is in the local-path `plugins.yaml` and ships with the
-next release. It needs no extra, so it belongs in the first manifest.
+`RFDETRScoreMap` ships from v0.7.0. It needs no extra, so it is in the first manifest.
 
 ## Example: tiled false-color pipeline (nodes only)
 

@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-15
+
 ### Added
 - `RFDETRScoreMap` node: the `[B, H, W, 1]` score map of a training graph's RF-DETR segmentation
   model, from `RFDETRTrainable`'s `outputs` (or `ema_outputs`), with the meaning of
@@ -45,6 +47,10 @@
 - The release workflow attaches only the wheel and the sdist to a GitHub release. Every release from
   0.2.0 to 0.6.0 also carried the `.gitignore` that `uv build` writes into `dist/`; GitHub lists it
   as `default.gitignore`.
+
+### Changed
+- The README, the docstrings and the package description write the product names as CUVIS.NEXT and
+  CUVIS.AI.
 
 ## [0.6.0] - 2026-11-30
 
