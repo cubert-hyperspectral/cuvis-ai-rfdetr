@@ -2,7 +2,40 @@
 
 ## [Unreleased]
 
+### Added
+- `RFDETRScoreMap` node: the `[B, H, W, 1]` score map of a training graph's RF-DETR segmentation
+  model, from `RFDETRTrainable`'s `outputs` (or `ema_outputs`), with the meaning of
+  `RFDETRSegmenter`'s `scores` (mask x confidence, max-pasted). It goes through RF-DETR's own
+  `PostProcess`, pastes the row tiles of `eval_tile_rows` / `eval_row_starts` back at their
+  offsets and sizes the map from a `reference` image. With `native_transforms` and a `resolution`
+  that is not a multiple of the backbone block, it crops the padded part of the mask grid before
+  the resize; it raises when the query count or the mask grid does not fit `variant` and
+  `resolution`. `stream` picks `auto` / `regular` / `ema`
+  (`ema` shows the regular outputs, with one warning, until the first EMA update; `auto` logs one
+  info line when it first moves from the regular to the EMA outputs, where the map can jump);
+  `threshold` and `class_filter` work as in the segmenter. It runs at val, test and inference only
+  and has no link to the loss, so one pipeline can train the model and show its predictions, for
+  example in CUVIS.NEXT behind cuvis-ai-augment's `ScoreUncrop`. Before, a trained pipeline had no
+  output a viewer could show, and a second pipeline with `RFDETRSegmenter` had to load the run.
+
 ### Fixed
+- `RFDETRTrainable` runs its live model in eval mode outside TRAIN, as it already did for the EMA
+  model, and puts the model back in its mode afterwards. A loader that never calls `.eval()` (the
+  gRPC path of cuvis-ai-core that CUVIS.NEXT uses) left it in train mode at inference, where LW-DETR
+  adds its extra query groups and the sparse mask head, so `outputs` held 13 times the queries.
+  The resize follows the stage too: a node left in train mode passed a square input whose side is a
+  multiple of the backbone block to the model at its own size instead of `resolution`.
+- The VAL and TEST loss of a segmentation model works with rfdetr 1.12 and later. From 1.12 on, a
+  model in eval mode computes the masks of its auxiliary layers and encoder proposals only when
+  asked, and the loss stopped with "The auxiliary-layer or encoder-proposal outputs carry no
+  pred_masks", so a segmentation training failed at its first validation batch. `RFDETRTrainable`
+  asks for them at VAL and TEST when it has targets.
+- `RFDETRCriterionLoss` runs its criterion in eval mode outside TRAIN and puts it back in its mode
+  afterwards, to match the training node's eval-mode outputs (the change above). Without it, a VAL
+  or TEST loss with the nodes left in train mode stops with "num_queries (200) must be divisible by
+  group_detr (13)". The stage
+  comes from a new optional `context` input; without one the node's mode decides. TRAIN is
+  unchanged.
 - `CarlSegmenter` loads its CARL checkpoint with `torch.load(weights_only=True)`. It used
   `weights_only=False`, which runs any code pickled into the file. A checkpoint that holds more than
   tensors, containers and plain values now fails to load with `pickle.UnpicklingError`, which names

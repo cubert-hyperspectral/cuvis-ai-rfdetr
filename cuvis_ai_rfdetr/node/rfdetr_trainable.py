@@ -5,6 +5,7 @@ cuvis-ai pipeline via ``GradientTrainer``, with weight transfer from Roboflow
 from __future__ import annotations
 
 import copy
+import inspect
 from typing import Any
 
 import numpy as np
@@ -605,7 +606,28 @@ class RFDETRTrainable(Node):
         else:
             samples, targets = self._resized_samples(rgb_image, targets_mask, stage)
 
-        outputs = self.model(samples, targets if targets else None)
+        if in_train:
+            outputs = self.model(samples, targets if targets else None)
+        else:
+            # Outside TRAIN the live model runs in eval mode, as RF-DETR evaluates it, even when
+            # the node was left in train mode (a loader that never calls .eval()): in train mode
+            # LW-DETR adds its extra query groups and the sparse mask head.
+            kwargs: dict[str, Any] = {}
+            if (
+                targets
+                and self.segmentation
+                and stage != ExecutionStage.INFERENCE
+                and "all_layer_masks" in inspect.signature(self.model.forward).parameters
+            ):
+                # From rfdetr 1.12 on, an eval-mode model computes the masks of its auxiliary
+                # layers and encoder proposals only on request; the VAL and TEST loss reads them.
+                kwargs["all_layer_masks"] = True
+            was_training = self.model.training
+            self.model.eval()
+            try:
+                outputs = self.model(samples, targets if targets else None, **kwargs)
+            finally:
+                self.model.train(was_training)
         result: dict[str, Any] = {"outputs": outputs, "targets": targets}
         if not in_train and self.ema_model is not None and int(self._ema_count) > 0:
             was_training = self.ema_model.training
@@ -715,7 +737,7 @@ class RFDETRTrainable(Node):
     def _resize_for_stage(self, x: Tensor, stage: ExecutionStage | None) -> Tensor:
         """Resize BCHW input to the model resolution — except multi-scale train input.
 
-        At TRAIN (stage or ``module.training``), an already-square input whose
+        At TRAIN (without a stage: in train mode), an already-square input whose
         side is a multiple of the model's spatial unit
         (``patch_size * num_windows``) passes through unresized — this is what
         lets ``RandomMultiScaleResize`` feed true multi-scale sizes to the
@@ -724,7 +746,7 @@ class RFDETRTrainable(Node):
         fixed resize to the model resolution, unchanged behavior.
         """
         h, w = int(x.shape[-2]), int(x.shape[-1])
-        in_train = stage == ExecutionStage.TRAIN or self.training
+        in_train = stage == ExecutionStage.TRAIN or (stage is None and self.training)
         if in_train and h == w and h % self._spatial_unit == 0:
             return x
         res = self._input_resolution

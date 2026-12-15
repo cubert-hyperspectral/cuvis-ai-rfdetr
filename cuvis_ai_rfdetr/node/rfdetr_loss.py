@@ -7,6 +7,7 @@ from typing import Any
 import torch
 from cuvis_ai_core.node.node import Node
 from cuvis_ai_schemas.enums import ExecutionStage, NodeCategory, NodeTag
+from cuvis_ai_schemas.execution import Context
 from cuvis_ai_schemas.pipeline import PortSpec
 
 from cuvis_ai_rfdetr._compat import base_kwargs
@@ -30,6 +31,12 @@ class RFDETRCriterionLoss(Node):
     Category LOSS, runs in train/val/test only (never inference), mirroring
     the sibling plugins' loss-node convention. The criterion has no trainable
     parameters. Constructing this node requires ``rfdetr[train]`` installed.
+
+    Outside TRAIN the criterion runs in eval mode, as the training node runs its model there,
+    even when the node was left in train mode (a loader that never calls ``.eval()``). In
+    train mode RF-DETR's criterion matches the training query groups and refuses the
+    eval-mode query count. The stage comes from ``context``; without one the node's own mode
+    decides.
     """
 
     _category = NodeCategory.LOSS
@@ -49,6 +56,9 @@ class RFDETRCriterionLoss(Node):
             shape=(),
             description="DETR targets list from RFDETRTrainable.",
         ),
+        # Injected by the executor as a call-site kwarg, never through a connection; optional
+        # so graph validation does not flag it as unsatisfied.
+        "context": PortSpec(dtype=Context, shape=(), optional=True),
     }
 
     OUTPUT_SPECS = {
@@ -113,9 +123,25 @@ class RFDETRCriterionLoss(Node):
         criterion, _postprocess = build_criterion_from_config(model_config, train_config)
         self.criterion = criterion  # nn.Module (no trainable params)
 
-    def forward(self, outputs: dict, targets: list, **_: Any) -> dict[str, torch.Tensor]:
+    def forward(
+        self,
+        outputs: dict,
+        targets: list,
+        context: Context | None = None,
+        **_: Any,
+    ) -> dict[str, torch.Tensor]:
         """Hungarian-match and reduce to the Roboflow-weighted scalar loss."""
-        loss_dict = self.criterion(outputs, targets)
+        stage = context.stage if context is not None else None
+        in_train = stage == ExecutionStage.TRAIN or (stage is None and self.training)
+        if in_train:
+            loss_dict = self.criterion(outputs, targets)
+        else:
+            was_training = self.criterion.training
+            self.criterion.eval()
+            try:
+                loss_dict = self.criterion(outputs, targets)
+            finally:
+                self.criterion.train(was_training)
         weight_dict = self.criterion.weight_dict
         terms = [loss_dict[k] * weight_dict[k] for k in loss_dict if k in weight_dict]
         if not terms:
