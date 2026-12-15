@@ -174,6 +174,17 @@ def test_resize_for_stage_module_training_flag() -> None:
     assert node._resize_for_stage(x, None) is x
 
 
+@pytest.mark.parametrize("stage", ["VAL", "TEST", "INFERENCE"])
+def test_resize_for_stage_goes_by_the_stage_not_the_node_mode(stage: str) -> None:
+    """A loader that never calls ``.eval()`` leaves the node in train mode; the size stays fixed."""
+    from cuvis_ai_schemas.enums import ExecutionStage
+
+    node = _bare_trainable()
+    object.__setattr__(node, "training", True)
+    x = torch.rand(1, 3, 480, 480)  # square and divisible: TRAIN would pass it through
+    assert node._resize_for_stage(x, ExecutionStage[stage]).shape[-2:] == (432, 432)
+
+
 def test_multi_scale_scales_reads_model_config() -> None:
     node = _bare_trainable()
     scales = node.multi_scale_scales()

@@ -440,3 +440,35 @@ def test_trainable_keeps_the_live_model_in_train_mode_at_train() -> None:
         context=Context(stage=ExecutionStage.TRAIN),
     )
     assert node.model.seen == [True]
+
+
+class _MasksOnRequest(_ModeRecorder):
+    """rfdetr 1.12 and later: an eval-mode model gives the auxiliary masks only on request."""
+
+    def forward(self, samples, targets=None, *, all_layer_masks: bool = False):
+        self.all_layer_masks = all_layer_masks
+        return super().forward(samples, targets)
+
+
+@pytest.mark.parametrize(
+    ("stage", "segmentation", "with_targets", "expected"),
+    [
+        (ExecutionStage.VAL, True, True, True),
+        (ExecutionStage.TEST, True, True, True),
+        (ExecutionStage.INFERENCE, True, True, False),  # no loss runs at INFERENCE
+        (ExecutionStage.VAL, True, False, False),
+        (ExecutionStage.VAL, False, True, False),  # a detection model has no masks
+    ],
+)
+def test_trainable_asks_for_the_masks_the_loss_reads(
+    stage: ExecutionStage, segmentation: bool, with_targets: bool, expected: bool
+) -> None:
+    from cuvis_ai_schemas.execution import Context
+
+    node = _bare_trainable()
+    node.model = _MasksOnRequest()
+    node.segmentation = segmentation
+    targets = [{"labels": torch.zeros(0)}] if with_targets else []
+    node._resized_samples = lambda rgb_image, targets_mask, stage: (rgb_image, targets)
+    node.forward(rgb_image=torch.zeros(1, 4, 4, 3), context=Context(stage=stage))
+    assert node.model.all_layer_masks is expected

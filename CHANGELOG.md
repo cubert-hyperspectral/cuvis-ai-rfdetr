@@ -15,14 +15,21 @@
   info line when it first moves from the regular to the EMA outputs, where the map can jump);
   `threshold` and `class_filter` work as in the segmenter. It runs at val, test and inference only
   and has no link to the loss, so one pipeline can train the model and show its predictions, for
-  example in CuvisNEXT behind cuvis-ai-augment's `ScoreUncrop`. Before, a trained pipeline had no
+  example in CUVIS.NEXT behind cuvis-ai-augment's `ScoreUncrop`. Before, a trained pipeline had no
   output a viewer could show, and a second pipeline with `RFDETRSegmenter` had to load the run.
 
 ### Fixed
 - `RFDETRTrainable` runs its live model in eval mode outside TRAIN, as it already did for the EMA
   model, and puts the model back in its mode afterwards. A loader that never calls `.eval()` (the
-  gRPC path of cuvis-ai-core that CuvisNEXT uses) left it in train mode at inference, where LW-DETR
+  gRPC path of cuvis-ai-core that CUVIS.NEXT uses) left it in train mode at inference, where LW-DETR
   adds its extra query groups and the sparse mask head, so `outputs` held 13 times the queries.
+  The resize follows the stage too: a node left in train mode passed a square input whose side is a
+  multiple of the backbone block to the model at its own size instead of `resolution`.
+- The VAL and TEST loss of a segmentation model works with rfdetr 1.12 and later. From 1.12 on, a
+  model in eval mode computes the masks of its auxiliary layers and encoder proposals only when
+  asked, and the loss stopped with "The auxiliary-layer or encoder-proposal outputs carry no
+  pred_masks", so a segmentation training failed at its first validation batch. `RFDETRTrainable`
+  asks for them at VAL and TEST when it has targets.
 - `RFDETRCriterionLoss` runs its criterion in eval mode outside TRAIN and puts it back in its mode
   afterwards, to match the training node's eval-mode outputs (the change above). Without it, a VAL
   or TEST loss with the nodes left in train mode stops with "num_queries (200) must be divisible by
