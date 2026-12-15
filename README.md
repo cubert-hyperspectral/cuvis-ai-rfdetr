@@ -30,7 +30,7 @@ this package. See `NOTICE` for attribution.
 ## Install
 
 ```bash
-pip install "cuvis-ai-rfdetr @ git+https://github.com/cubert-hyperspectral/cuvis-ai-rfdetr.git@v0.6.0"
+pip install "cuvis-ai-rfdetr @ git+https://github.com/cubert-hyperspectral/cuvis-ai-rfdetr.git@v0.7.0"
 ```
 
 Dependencies pull in the RF-DETR **core (inference) tier** only. The `rfdetr`
@@ -353,11 +353,12 @@ nodes. Released consumers should pin the git source instead (the nodes after
 ```yaml
 name: rfdetr
 repo: "https://github.com/cubert-hyperspectral/cuvis-ai-rfdetr.git"
-tag: "v0.6.0"
+tag: "v0.7.0"
 package_name: cuvis-ai-rfdetr
 capabilities:
   - class_name: cuvis_ai_rfdetr.node.rfdetr_detector.RFDETRDetector
   - class_name: cuvis_ai_rfdetr.node.rfdetr_segmenter.RFDETRSegmenter
+  - class_name: cuvis_ai_rfdetr.node.rfdetr_score_map.RFDETRScoreMap
   - class_name: cuvis_ai_rfdetr.node.percentile_composite.PercentileComposite
   - class_name: cuvis_ai_rfdetr.node.scalar_minmax_bandslice.ScalarMinMaxBandSlice
   - class_name: cuvis_ai_rfdetr.node.sam_shell_gate.SamShellGate
@@ -371,7 +372,7 @@ training pipeline lists both, `plugins: [rfdetr, rfdetr_train]`:
 ```yaml
 name: rfdetr_train
 repo: "https://github.com/cubert-hyperspectral/cuvis-ai-rfdetr.git"
-tag: "v0.6.0"
+tag: "v0.7.0"
 package_name: cuvis-ai-rfdetr
 extras: [train, augment]
 capabilities:
@@ -381,9 +382,7 @@ capabilities:
 ```
 
 `package_name` lets the per-pipeline child env of CUVIS.NEXT install the plugin.
-
-`RFDETRScoreMap` is not in v0.6.0; it is in the local-path `plugins.yaml` and ships with the
-next release. It needs no extra, so it belongs in the first manifest.
+`RFDETRScoreMap` ships from v0.7.0. It needs no extra, so it is in the first manifest.
 
 ## Example: tiled false-color pipeline (nodes only)
 

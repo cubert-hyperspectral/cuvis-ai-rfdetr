@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-15
+
 ### Added
 - `RFDETRScoreMap` node: the `[B, H, W, 1]` score map of a training graph's RF-DETR segmentation
   model, from `RFDETRTrainable`'s `outputs` (or `ema_outputs`), with the meaning of
