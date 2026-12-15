@@ -278,7 +278,7 @@ The same options in a training graph (segmentation medium, two classes):
 
 `ScoreMap` takes `RFDETR.outputs.outputs`, `RFDETR.outputs.ema_outputs` and the image wired to
 `RFDETR.inputs.rgb_image` (as `reference`). If the graph crops its input, cuvis-ai-augment's
-`ScoreUncrop` places the map back into the full frame, which is the output CuvisNEXT shows.
+`ScoreUncrop` places the map back into the full frame, which is the output CUVIS.NEXT shows.
 
 ## More input builders: `ScalarMinMaxBandSlice`
 
@@ -358,19 +358,32 @@ package_name: cuvis-ai-rfdetr
 capabilities:
   - class_name: cuvis_ai_rfdetr.node.rfdetr_detector.RFDETRDetector
   - class_name: cuvis_ai_rfdetr.node.rfdetr_segmenter.RFDETRSegmenter
-  - class_name: cuvis_ai_rfdetr.node.rfdetr_trainable.RFDETRTrainable
-  - class_name: cuvis_ai_rfdetr.node.rfdetr_loss.RFDETRCriterionLoss
-  - class_name: cuvis_ai_rfdetr.node.rfdetr_map_metric.RFDETRMapMetric
   - class_name: cuvis_ai_rfdetr.node.percentile_composite.PercentileComposite
   - class_name: cuvis_ai_rfdetr.node.scalar_minmax_bandslice.ScalarMinMaxBandSlice
   - class_name: cuvis_ai_rfdetr.node.sam_shell_gate.SamShellGate
   - class_name: cuvis_ai_rfdetr.node.carl_segmenter.CarlSegmenter
 ```
 
-`package_name` lets cuvis.next's per-pipeline child env install the plugin.
+The training nodes cannot be built without the plugin's `train` extra, so they go into a second
+manifest that asks for it (`augment` adds the Albumentations for `aug_config="rfdetr_1_8"`). A
+training pipeline lists both, `plugins: [rfdetr, rfdetr_train]`:
+
+```yaml
+name: rfdetr_train
+repo: "https://github.com/cubert-hyperspectral/cuvis-ai-rfdetr.git"
+tag: "v0.6.0"
+package_name: cuvis-ai-rfdetr
+extras: [train, augment]
+capabilities:
+  - class_name: cuvis_ai_rfdetr.node.rfdetr_trainable.RFDETRTrainable
+  - class_name: cuvis_ai_rfdetr.node.rfdetr_loss.RFDETRCriterionLoss
+  - class_name: cuvis_ai_rfdetr.node.rfdetr_map_metric.RFDETRMapMetric
+```
+
+`package_name` lets the per-pipeline child env of CUVIS.NEXT install the plugin.
 
 `RFDETRScoreMap` is not in v0.6.0; it is in the local-path `plugins.yaml` and ships with the
-next release.
+next release. It needs no extra, so it belongs in the first manifest.
 
 ## Example: tiled false-color pipeline (nodes only)
 

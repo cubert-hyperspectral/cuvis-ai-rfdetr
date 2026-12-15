@@ -47,7 +47,9 @@ class RFDETRScoreMap(Node):
     With ``native_transforms`` the training node pads the batch to a multiple of the
     backbone's block (``patch_size * num_windows``); when ``resolution`` is not such a
     multiple (seg medium at 640 pads to 648), the padded rows and columns of the mask grid
-    are cropped before the resize, so the map lines up for both settings. ``resolution``
+    are cropped before the resize, so the map lines up for both settings. The crop is a whole
+    number of mask cells: a padded ``resolution`` that is no multiple of the mask stride (4)
+    shifts the map by up to half a cell. ``resolution``
     must be the training node's; a mask grid that fits neither the padded nor the unpadded
     size raises. With ``tile_rows`` and
     ``row_starts`` set to the training node's ``eval_tile_rows`` and ``eval_row_starts``,
