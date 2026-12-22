@@ -241,7 +241,9 @@ class RFDETRSegmenter(Node):
           (rfdetr's ``model.inference(compile=True)``) for its fixed
           ``1 x 3 x resolution x resolution`` input, which removes the Python
           overhead of the forward pass. The trace runs once, on the first
-          frame (a few seconds). Combines with any ``precision``.
+          frame (a few seconds). Combines with any ``precision``. torch 2.16
+          removed ``torch.jit.trace``: there the node logs a warning and runs
+          the network untraced, with the same scores.
         - ``gpu_input``: hand each frame to rfdetr as a float tensor on the
           input's device (quantized exactly like the uint8 frame, see
           :func:`~cuvis_ai_rfdetr.functional.to_unit_frames`) instead of a CPU
@@ -517,9 +519,18 @@ class RFDETRSegmenter(Node):
 
         No-op for the default (fp32, no trace): the network then runs exactly as
         trained. Uses rfdetr's ``model.inference`` (``optimize_for_inference``
-        on releases that predate the rename).
+        on releases that predate the rename) and returns what predicts afterwards:
+        the predictor rfdetr 1.12 and later hand back, or ``model`` itself, which
+        earlier releases change in place.
         """
-        if self.precision == "fp32" and not self.jit_trace:
+        trace = self.jit_trace
+        if trace and not hasattr(torch.jit, "trace"):
+            logger.warning(
+                f"RFDETRSegmenter {self.name!r}: torch {torch.__version__} has no "
+                "torch.jit.trace; jit_trace has no effect and the network runs untraced."
+            )
+            trace = False
+        if self.precision == "fp32" and not trace:
             return model
         optimize = getattr(model, "inference", None) or getattr(
             model, "optimize_for_inference", None
@@ -529,8 +540,16 @@ class RFDETRSegmenter(Node):
                 "RFDETRSegmenter: precision / jit_trace need rfdetr's model.inference() "
                 "(or optimize_for_inference() on older releases); rfdetr>=1.8 is required."
             )
-        optimize(compile=self.jit_trace, batch_size=1, dtype=_PRECISION_DTYPES[self.precision])
-        return model
+        options: dict[str, Any] = {
+            "compile": trace,
+            "batch_size": 1,
+            "dtype": _PRECISION_DTYPES[self.precision],
+        }
+        if "compile_backend" in inspect.signature(optimize).parameters:
+            # On CUDA, rfdetr 1.12 and later would replay a frozen CUDA graph by default.
+            options["compile_backend"] = "torchscript"
+        predictor = optimize(**options)
+        return model if predictor is None else predictor
 
     def _build_model(self) -> Any:
         try:
