@@ -12,6 +12,7 @@ import pytest
 import torch
 
 from cuvis_ai_rfdetr.functional import max_paste_masks, to_uint8_frames, to_unit_frames
+from cuvis_ai_rfdetr.node import rfdetr_segmenter as segmenter_module
 from cuvis_ai_rfdetr.node.rfdetr_segmenter import RFDETRSegmenter
 
 CUDA = torch.cuda.is_available()
@@ -185,15 +186,44 @@ def test_source_image_flag_only_passed_when_supported() -> None:
 
 # ------------------------------------------------------------ precision / jit
 class FakeRFDETR:
-    def __init__(self, with_inference=True):
-        self.calls: list[dict] = []
-        if with_inference:
-            self.inference = self._record
-        else:
-            self.optimize_for_inference = self._record
+    """rfdetr 1.9 to 1.10: ``inference()`` changes the model itself and returns nothing."""
 
-    def _record(self, compile=True, batch_size=1, dtype=torch.float32):
+    def __init__(self):
+        self.calls: list[dict] = []
+
+    def inference(self, compile=True, batch_size=1, dtype=torch.float32):
         self.calls.append({"compile": compile, "batch_size": batch_size, "dtype": dtype})
+
+
+class FakeRFDETR18:
+    """rfdetr 1.8: the same call under its old name."""
+
+    def __init__(self):
+        self.calls: list[dict] = []
+
+    def optimize_for_inference(self, compile=True, batch_size=1, dtype=torch.float32):
+        self.calls.append({"compile": compile, "batch_size": batch_size, "dtype": dtype})
+
+
+class FakeRFDETR112:
+    """rfdetr 1.12 and later: ``inference()`` returns a predictor and leaves the model alone."""
+
+    def __init__(self):
+        self.calls: list[dict] = []
+        self.predictor = FakeModel([FakeDetections([])], accepts_source_flag=True)
+
+    def inference(
+        self, compile=True, batch_size=1, dtype=torch.float32, *, compile_backend=None
+    ) -> FakeModel:
+        self.calls.append({"compile": compile, "batch_size": batch_size, "dtype": dtype})
+        self.compile_backend = compile_backend
+        return self.predictor
+
+
+@pytest.fixture
+def torch_with_trace(monkeypatch) -> None:
+    """A torch that can trace, also where the installed one cannot (2.16 and later)."""
+    monkeypatch.setattr(torch.jit, "trace", lambda *_, **__: None, raising=False)
 
 
 @pytest.mark.parametrize(
@@ -204,14 +234,41 @@ class FakeRFDETR:
         ("fp32", True, {"compile": True, "batch_size": 1, "dtype": torch.float32}),
     ],
 )
+@pytest.mark.usefixtures("torch_with_trace")
 def test_precision_and_jit_reach_rfdetr_inference(precision, jit, expected) -> None:
     node = RFDETRSegmenter(precision=precision, jit_trace=jit)
-    model = FakeRFDETR()
-    assert node._apply_inference_options(model) is model
+    for model in (FakeRFDETR(), FakeRFDETR18()):
+        assert node._apply_inference_options(model) is model
+        assert model.calls == [expected]
+    model = FakeRFDETR112()
+    assert node._apply_inference_options(model) is model.predictor
     assert model.calls == [expected]
-    legacy = FakeRFDETR(with_inference=False)  # releases before the inference() rename
-    node._apply_inference_options(legacy)
-    assert legacy.calls == [expected]
+    # 1.12 would pick a frozen CUDA graph by itself; jit_trace stands for the plain trace.
+    assert model.compile_backend == "torchscript"
+
+
+def test_frames_go_to_the_predictor_with_the_options(monkeypatch) -> None:
+    node = RFDETRSegmenter(precision="fp16", tiling="whole")
+    model = FakeRFDETR112()
+    monkeypatch.setattr(node, "_build_model", lambda: model)
+    node.forward(rgb_image=_rgb(8, 8))
+    assert len(model.predictor.kwargs) == 1
+
+
+def test_jit_trace_without_torch_jit_trace_runs_untraced(monkeypatch) -> None:
+    monkeypatch.delattr(torch.jit, "trace", raising=False)  # gone in torch 2.16
+    warnings: list[str] = []
+    monkeypatch.setattr(segmenter_module.logger, "warning", warnings.append)
+
+    model = FakeRFDETR112()
+    node = RFDETRSegmenter(jit_trace=True)
+    assert node._apply_inference_options(model) is model
+    assert model.calls == []
+
+    half = RFDETRSegmenter(jit_trace=True, precision="fp16")
+    assert half._apply_inference_options(model) is model.predictor
+    assert model.calls == [{"compile": False, "batch_size": 1, "dtype": torch.float16}]
+    assert len(warnings) == 2 and all("jit_trace" in text for text in warnings)
 
 
 def test_default_leaves_the_network_untouched() -> None:
@@ -220,6 +277,7 @@ def test_default_leaves_the_network_untouched() -> None:
     assert model.calls == []
 
 
+@pytest.mark.usefixtures("torch_with_trace")
 def test_ensure_model_applies_the_options_once(monkeypatch) -> None:
     node = RFDETRSegmenter(precision="fp16", jit_trace=True)
     model = FakeRFDETR()

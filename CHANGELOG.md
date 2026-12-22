@@ -2,6 +2,21 @@
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-12-22
+
+### Fixed
+- `RFDETRSegmenter` applies `precision` and `jit_trace` with rfdetr 1.12 and later. From 1.12 on,
+  rfdetr's `inference()` returns a predictor and leaves the model as it was. The node dropped the
+  predictor, so a fresh install ran the network in fp32 and untraced, without a message.
+  Pipelines that set `precision: fp16` or `bf16` now run in that precision, and their scores change
+  by rounding. The defaults change nothing.
+- `jit_trace: true` works on torch 2.16, which removed `torch.jit.trace`: the node logs a warning
+  and runs the network untraced, with the same scores. Before, the first frame failed.
+
+### Changed
+- `jit_trace` asks rfdetr 1.12 and later for the plain TorchScript trace. Their own default on CUDA
+  is a frozen CUDA graph.
+
 ## [0.7.0] - 2026-12-15
 
 ### Added
